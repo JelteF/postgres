@@ -1,0 +1,51 @@
+# Copyright (c) 2025, PostgreSQL Global Development Group
+
+"""
+libpq testing utilities - ctypes bindings and helpers for PostgreSQL's libpq library.
+
+This module provides Python wrappers around libpq for use in pytest tests.
+"""
+
+from __future__ import annotations
+
+from . import errors
+from ._bindings import (
+    ConnectionStatus,
+    DiagField,
+    ExecStatus,
+)
+from ._conversions import register_type_info
+from ._core import (
+    Libpq,
+    Notify,
+    PGconn,
+    PGresult,
+    PreparedStatement,
+    connstr,
+)
+from .errors import (
+    LibpqError,
+    PostgresMessage,
+    PostgresNotice,
+    PostgresWarning,
+    UnconsumedResultError,
+)
+
+__all__ = [
+    "ConnectionStatus",
+    "DiagField",
+    "ExecStatus",
+    "Libpq",
+    "LibpqError",
+    "Notify",
+    "PGconn",
+    "PGresult",
+    "PostgresMessage",
+    "PostgresNotice",
+    "PostgresWarning",
+    "PreparedStatement",
+    "UnconsumedResultError",
+    "connstr",
+    "errors",
+    "register_type_info",
+]
