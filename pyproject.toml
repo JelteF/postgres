@@ -26,3 +26,22 @@ minversion = "7.2"
 
 # Common test code can be found here.
 pythonpath = ["src/test/pytest"]
+
+# Load the shared fixtures plugin.
+#
+# --tb=short shows only the failing statement of each frame. The default
+# shows the frame's whole function up to the failing line, and many tests
+# are one long function, so a single failed assertion printed hundreds of
+# lines of test source. Pass --tb=long to get that back.
+addopts = ["-p", "pgpyt.fixtures", "--tb=short"]
+
+# A WARNING from the server fails the test, unless the test expects it with
+# pytest.warns(). NOTICEs are too common (e.g. DROP ... IF EXISTS) for that.
+#
+# Except for the warnings that ENFORCE_REGRESSION_TEST_NAME_RESTRICTIONS adds
+# about object names. Those protect objects in an existing installation from
+# regression tests, but these tests only ever use servers they created.
+filterwarnings = [
+    "error::libpq.PostgresWarning",
+    "ignore:.*created by regression test cases should have names:libpq.PostgresWarning",
+]
