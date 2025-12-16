@@ -20,14 +20,49 @@ include $(top_builddir)/src/Makefile.global
 ifeq ($(enable_pytest),yes)
 
 installdirs:
-	$(MKDIR_P) '$(DESTDIR)$(pgxsdir)/$(subdir)'
+	$(MKDIR_P) '$(DESTDIR)$(pgxsdir)/$(subdir)/pgpyt'
+	$(MKDIR_P) '$(DESTDIR)$(pgxsdir)/$(subdir)/libpq'
 
 install: all installdirs
 	$(INSTALL_DATA) $(top_srcdir)/pyproject.toml '$(DESTDIR)$(pgxsdir)/pyproject.toml'
+	$(INSTALL_SCRIPT) $(srcdir)/preload-asan '$(DESTDIR)$(pgxsdir)/$(subdir)/preload-asan'
 	$(INSTALL_DATA) $(srcdir)/pgtap.py '$(DESTDIR)$(pgxsdir)/$(subdir)/pgtap.py'
+	$(INSTALL_DATA) $(srcdir)/pgpyt/__init__.py '$(DESTDIR)$(pgxsdir)/$(subdir)/pgpyt/__init__.py'
+	$(INSTALL_DATA) $(srcdir)/pgpyt/_asan.py '$(DESTDIR)$(pgxsdir)/$(subdir)/pgpyt/_asan.py'
+	$(INSTALL_DATA) $(srcdir)/pgpyt/_env.py '$(DESTDIR)$(pgxsdir)/$(subdir)/pgpyt/_env.py'
+	$(INSTALL_DATA) $(srcdir)/pgpyt/bins.py '$(DESTDIR)$(pgxsdir)/$(subdir)/pgpyt/bins.py'
+	$(INSTALL_DATA) $(srcdir)/pgpyt/fixtures.py '$(DESTDIR)$(pgxsdir)/$(subdir)/pgpyt/fixtures.py'
+	$(INSTALL_DATA) $(srcdir)/pgpyt/paths.py '$(DESTDIR)$(pgxsdir)/$(subdir)/pgpyt/paths.py'
+	$(INSTALL_DATA) $(srcdir)/pgpyt/portlock.py '$(DESTDIR)$(pgxsdir)/$(subdir)/pgpyt/portlock.py'
+	$(INSTALL_DATA) $(srcdir)/pgpyt/proc.py '$(DESTDIR)$(pgxsdir)/$(subdir)/pgpyt/proc.py'
+	$(INSTALL_DATA) $(srcdir)/pgpyt/server.py '$(DESTDIR)$(pgxsdir)/$(subdir)/pgpyt/server.py'
+	$(INSTALL_DATA) $(srcdir)/pgpyt/util.py '$(DESTDIR)$(pgxsdir)/$(subdir)/pgpyt/util.py'
+	$(INSTALL_DATA) $(srcdir)/pgpyt/wait.py '$(DESTDIR)$(pgxsdir)/$(subdir)/pgpyt/wait.py'
+	$(INSTALL_DATA) $(srcdir)/libpq/__init__.py '$(DESTDIR)$(pgxsdir)/$(subdir)/libpq/__init__.py'
+	$(INSTALL_DATA) $(srcdir)/libpq/_bindings.py '$(DESTDIR)$(pgxsdir)/$(subdir)/libpq/_bindings.py'
+	$(INSTALL_DATA) $(srcdir)/libpq/_conversions.py '$(DESTDIR)$(pgxsdir)/$(subdir)/libpq/_conversions.py'
+	$(INSTALL_DATA) $(srcdir)/libpq/_core.py '$(DESTDIR)$(pgxsdir)/$(subdir)/libpq/_core.py'
+	$(INSTALL_DATA) $(srcdir)/libpq/errors.py '$(DESTDIR)$(pgxsdir)/$(subdir)/libpq/errors.py'
 
 uninstall:
 	rm -f '$(DESTDIR)$(pgxsdir)/pyproject.toml'
+	rm -f '$(DESTDIR)$(pgxsdir)/$(subdir)/preload-asan'
 	rm -f '$(DESTDIR)$(pgxsdir)/$(subdir)/pgtap.py'
+	rm -f '$(DESTDIR)$(pgxsdir)/$(subdir)/pgpyt/__init__.py'
+	rm -f '$(DESTDIR)$(pgxsdir)/$(subdir)/pgpyt/_asan.py'
+	rm -f '$(DESTDIR)$(pgxsdir)/$(subdir)/pgpyt/_env.py'
+	rm -f '$(DESTDIR)$(pgxsdir)/$(subdir)/pgpyt/bins.py'
+	rm -f '$(DESTDIR)$(pgxsdir)/$(subdir)/pgpyt/fixtures.py'
+	rm -f '$(DESTDIR)$(pgxsdir)/$(subdir)/pgpyt/paths.py'
+	rm -f '$(DESTDIR)$(pgxsdir)/$(subdir)/pgpyt/portlock.py'
+	rm -f '$(DESTDIR)$(pgxsdir)/$(subdir)/pgpyt/proc.py'
+	rm -f '$(DESTDIR)$(pgxsdir)/$(subdir)/pgpyt/server.py'
+	rm -f '$(DESTDIR)$(pgxsdir)/$(subdir)/pgpyt/util.py'
+	rm -f '$(DESTDIR)$(pgxsdir)/$(subdir)/pgpyt/wait.py'
+	rm -f '$(DESTDIR)$(pgxsdir)/$(subdir)/libpq/__init__.py'
+	rm -f '$(DESTDIR)$(pgxsdir)/$(subdir)/libpq/_bindings.py'
+	rm -f '$(DESTDIR)$(pgxsdir)/$(subdir)/libpq/_conversions.py'
+	rm -f '$(DESTDIR)$(pgxsdir)/$(subdir)/libpq/_core.py'
+	rm -f '$(DESTDIR)$(pgxsdir)/$(subdir)/libpq/errors.py'
 
 endif

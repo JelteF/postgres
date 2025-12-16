@@ -1,0 +1,46 @@
+#!/bin/sh
+#
+# preload-asan
+#	Run a command with the ASAN runtime of the PostgreSQL build preloaded.
+#
+# Usage: preload-asan COMMAND [ARGS...]
+#
+# meson and make run pytest through this script when the build uses ASAN,
+# because libpq gets loaded into Python, and the ASAN runtime has to be the
+# first library in the process (see src/test/pytest/README). It preloads the
+# runtime pg_config is linked against, so it matches the build's compiler.
+# Without one it just runs the command.
+#
+# PG_PRELOADED_ASAN lets pgpyt report it when the preload got lost, which
+# macOS does to DYLD_* variables but not to this one.
+#
+# Copyright (c) 2026, PostgreSQL Global Development Group
+#
+# src/test/pytest/preload-asan
+
+pg_config=$(command -v "${PG_CONFIG:-pg_config}") || {
+	echo "preload-asan: pg_config not found, set PG_CONFIG or add it to PATH" >&2
+	exit 1
+}
+
+if [ "$(uname -s)" = Darwin ]; then
+	# The runtime is referenced through @rpath, so ask clang for its location.
+	if otool -L "$pg_config" 2>/dev/null | grep -q libclang_rt.asan_osx_dynamic; then
+		rt=$(clang -print-file-name=libclang_rt.asan_osx_dynamic.dylib)
+		DYLD_INSERT_LIBRARIES="$rt${DYLD_INSERT_LIBRARIES:+:$DYLD_INSERT_LIBRARIES}"
+		export DYLD_INSERT_LIBRARIES
+		PG_PRELOADED_ASAN=$rt
+		export PG_PRELOADED_ASAN
+	fi
+else
+	rt=$(ldd "$pg_config" 2>/dev/null | awk '/libasan|libclang_rt\.asan/ { print $3; exit }')
+	if [ -n "$rt" ]; then
+		# The runtime has to come before any other preloaded library.
+		LD_PRELOAD="$rt${LD_PRELOAD:+:$LD_PRELOAD}"
+		export LD_PRELOAD
+		PG_PRELOADED_ASAN=$rt
+		export PG_PRELOADED_ASAN
+	fi
+fi
+
+exec "$@"
