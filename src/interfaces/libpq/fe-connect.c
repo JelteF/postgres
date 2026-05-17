@@ -4714,6 +4714,21 @@ error_return:
 	 * the connection structure must be freed).
 	 */
 	conn->status = CONNECTION_BAD;
+
+	/*
+	 * Make the failure retrievable as a PGresult via PQgetResult().  If the
+	 * server already gave us a structured ErrorResponse during startup, libpq
+	 * has parsed it into conn->result, complete with SQLSTATE, severity,
+	 * detail, and hint — that's the most useful payload. Otherwise
+	 * (libpq-internal error: socket failure, TLS error, timeout, etc.) flag
+	 * error_result so PQgetResult synthesises a PGRES_FATAL_ERROR from
+	 * conn->errorMessage; the result has no SQLSTATE but at least gives
+	 * applications a uniform "always returns a result on failure" contract.
+	 */
+	if (conn->result == NULL)
+		conn->error_result = true;
+	conn->asyncStatus = PGASYNC_READY;
+
 	return PGRES_POLLING_FAILED;
 }
 

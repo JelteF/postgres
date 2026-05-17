@@ -5569,6 +5569,32 @@ PGresult *PQgetResult(PGconn *conn);
        the synchronization point).
       </para>
 
+      <para>
+       <function>PQgetResult</function> may also be called once after a
+       failed connection attempt (that is, when
+       <xref linkend="libpq-PQstatus"/> returns
+       <symbol>CONNECTION_BAD</symbol> following
+       <xref linkend="libpq-PQconnectdb"/>,
+       <xref linkend="libpq-PQconnectdbParams"/>,
+       <xref linkend="libpq-PQconnectPoll"/>, or
+       <xref linkend="libpq-PQresetPoll"/>) to retrieve a
+       <structname>PGresult</structname> describing why the connection
+       failed.  If the server rejected the startup packet with an
+       <literal>ErrorResponse</literal> — for example
+       <literal>ERRCODE_CANNOT_CONNECT_NOW</literal> while the database
+       system is still in startup or crash recovery — the returned
+       result has <symbol>PGRES_FATAL_ERROR</symbol> status and exposes
+       the server's <literal>SQLSTATE</literal>, severity, detail, and
+       hint fields through
+       <xref linkend="libpq-PQresultErrorField"/>.  If the failure was
+       detected client-side (socket error, TLS failure, timeout, etc.)
+       the result still has <symbol>PGRES_FATAL_ERROR</symbol> status,
+       but only the message text from
+       <xref linkend="libpq-PQerrorMessage"/> is available — there is
+       no <literal>SQLSTATE</literal>.  A second call returns a null
+       pointer.
+      </para>
+
       <note>
        <para>
         Even when <xref linkend="libpq-PQresultStatus"/> indicates a fatal
