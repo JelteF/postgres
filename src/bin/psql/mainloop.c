@@ -591,7 +591,7 @@ MainLoop(FILE *source)
 				successResult = EXIT_USER;
 			/* Have we lost the db connection? */
 			else if (!pset.db)
-				successResult = EXIT_BADCONN;
+				successResult = classify_lost_connection_exit();
 		}
 	}							/* while !endoffile/session */
 
@@ -626,7 +626,7 @@ MainLoop(FILE *source)
 		if (!success && die_on_error)
 			successResult = EXIT_USER;
 		else if (pset.db == NULL)
-			successResult = EXIT_BADCONN;
+			successResult = classify_lost_connection_exit();
 	}
 
 	/*

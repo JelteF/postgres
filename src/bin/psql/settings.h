@@ -201,4 +201,18 @@ extern PsqlSettings pset;
 
 #define EXIT_USER 3
 
+/*
+ * Additional exit codes for connection-failure scenarios.  These are only
+ * emitted when the environment variable PG_REGRESS_PSQL is set; otherwise psql
+ * collapses them all back into EXIT_BADCONN to keep its public exit-code
+ * surface unchanged.  pg_regress sets the variable so it can tell which test
+ * actually crashed the server from the noise of sibling tests that failed as
+ * collateral damage.
+ */
+#define EXIT_BADCONN_CANNOT_CONNECT_NOW 4	/* server refused with 57P03,
+											 * typically because it's still
+											 * doing crash recovery */
+#define EXIT_BADCONN_BACKEND_CRASH  5	/* mid-script: own connection died */
+#define EXIT_BADCONN_OTHER_CRASH    6	/* mid-script: sibling crash (57P02) */
+
 #endif

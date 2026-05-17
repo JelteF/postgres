@@ -249,13 +249,13 @@ main(int argc, char *argv[])
 		password = simple_prompt("Password: ", false);
 	}
 
+#define PARAMS_ARRAY_SIZE	8
+	const char **keywords = pg_malloc_array(const char *, PARAMS_ARRAY_SIZE);
+	const char **values = pg_malloc_array(const char *, PARAMS_ARRAY_SIZE);
+
 	/* loop until we have a password if requested by backend */
 	do
 	{
-#define PARAMS_ARRAY_SIZE	8
-		const char **keywords = pg_malloc_array(const char *, PARAMS_ARRAY_SIZE);
-		const char **values = pg_malloc_array(const char *, PARAMS_ARRAY_SIZE);
-
 		keywords[0] = "host";
 		values[0] = options.host;
 		keywords[1] = "port";
@@ -276,8 +276,6 @@ main(int argc, char *argv[])
 
 		new_pass = false;
 		pset.db = PQconnectdbParams(keywords, values, true);
-		pg_free(keywords);
-		pg_free(values);
 
 		if (PQstatus(pset.db) == CONNECTION_BAD &&
 			PQconnectionNeedsPassword(pset.db) &&
@@ -309,8 +307,31 @@ main(int argc, char *argv[])
 	{
 		pg_log_error("%s", PQerrorMessage(pset.db));
 		PQfinish(pset.db);
+
+		/*
+		 * Under pg_regress (PG_REGRESS_PSQL set), distinguish the case where
+		 * the server explicitly refused the connection with ERRCODE_CANNOT_
+		 * CONNECT_NOW (57P03) — typically because it's still recovering
+		 * from a sibling test's crash — so the caller can suppress the
+		 * resulting diff as collateral noise.  PQpingParams() reports
+		 * PQPING_REJECT for exactly that SQLSTATE, so we re-ping with the
+		 * same parameters. Any other CONNECTION_BAD reason (auth failure,
+		 * host unreachable, etc.) falls through to plain EXIT_BADCONN.
+		 */
+		if (getenv("PG_REGRESS_PSQL") != NULL &&
+			PQpingParams(keywords, values, true) == PQPING_REJECT)
+		{
+			pg_free(keywords);
+			pg_free(values);
+			exit(EXIT_BADCONN_CANNOT_CONNECT_NOW);
+		}
+		pg_free(keywords);
+		pg_free(values);
 		exit(EXIT_BADCONN);
 	}
+
+	pg_free(keywords);
+	pg_free(values);
 
 	psql_setup_cancel_handler();
 
@@ -326,7 +347,7 @@ main(int argc, char *argv[])
 	pqsignal(SIGALRM, empty_signal_handler);
 #endif
 
-	PQsetNoticeProcessor(pset.db, NoticeProcessor, NULL);
+	PQsetNoticeReceiver(pset.db, NoticeReceiver, NULL);
 
 	/* initialize timing infrastructure (required for INSTR_* calls) */
 	pg_initialize_timing();

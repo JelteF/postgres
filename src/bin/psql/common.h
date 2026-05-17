@@ -21,7 +21,7 @@ extern bool setQFout(const char *fname);
 extern char *psql_get_variable(const char *varname, PsqlScanQuoteType quote,
 							   void *passthrough);
 
-extern void NoticeProcessor(void *arg, const char *message);
+extern void NoticeReceiver(void *arg, const PGresult *result);
 
 extern volatile sig_atomic_t sigint_interrupt_enabled;
 
@@ -30,6 +30,8 @@ extern sigjmp_buf sigint_interrupt_jmp;
 extern void psql_setup_cancel_handler(void);
 
 extern void SetShellResultVariables(int wait_result);
+
+extern int	classify_lost_connection_exit(void);
 
 extern PGresult *PSQLexec(const char *query);
 extern int	PSQLexecWatch(const char *query, const printQueryOpt *opt, FILE *printQueryFout, int min_rows);

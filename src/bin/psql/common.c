@@ -125,6 +125,59 @@ CloseGOutput(FILE *gfile_fout, bool is_pipe)
 }
 
 /*
+ * Sticky flag: true once we've seen ERRCODE_CRASH_SHUTDOWN (57P02) on this
+ * connection.  It tells classify_lost_connection_exit() that the subsequent
+ * connection loss is collateral damage from a sibling backend's crash, not
+ * this backend's own crash.
+ *
+ * The 57P02 arrives as a WARNING_CLIENT_ONLY notice that quickdie() emits
+ * just before tearing the connection down, so we capture it from
+ * NoticeReceiver().  We also capture from AcceptResult() in case a 57P02
+ * ever shows up as a real error PGresult; that's a no-op for the WARNING
+ * path but cheap insurance.
+ */
+static bool saw_crash_shutdown_sqlstate = false;
+
+static void
+remember_error_sqlstate(const PGresult *result)
+{
+	const char *code = PQresultErrorField(result, PG_DIAG_SQLSTATE);
+
+	if (code && strcmp(code, "57P02") == 0)
+		saw_crash_shutdown_sqlstate = true;
+}
+
+/*
+ * classify_lost_connection_exit
+ *
+ * Pick the exit code to use when psql has detected that its backend connection
+ * is gone in the middle of executing a script.  Normally this is just
+ * EXIT_BADCONN, but when running under pg_regress (signalled by the
+ * PG_REGRESS_PSQL environment variable) we split it further so pg_regress can
+ * tell apart the test whose own backend crashed from siblings that were merely
+ * killed by the postmaster's crash-recovery signal:
+ *
+ *   - 57P02 (crash_shutdown) arrived from the server as a FATAL just before
+ *     the socket closed.  This backend is collateral damage; some other
+ *     session is the actual culprit.
+ *   - No 57P02 was seen.  libpq detected EOF on its own, which is what the
+ *     "first victim" of a crash looks like from the client side.  (OOM kills
+ *     and admin pg_terminate_backend() look the same; for pg_regress's
+ *     purposes they are equivalent to "this test crashed the backend".)
+ */
+int
+classify_lost_connection_exit(void)
+{
+	if (getenv("PG_REGRESS_PSQL") == NULL)
+		return EXIT_BADCONN;
+
+	if (saw_crash_shutdown_sqlstate)
+		return EXIT_BADCONN_OTHER_CRASH;
+	return EXIT_BADCONN_BACKEND_CRASH;
+}
+
+
+/*
  * Reset pset pipeline state
  */
 static void
@@ -279,10 +332,11 @@ psql_get_variable(const char *varname, PsqlScanQuoteType quote,
  * for backend Notice messages (INFO, WARNING, etc)
  */
 void
-NoticeProcessor(void *arg, const char *message)
+NoticeReceiver(void *arg, const PGresult *result)
 {
 	(void) arg;					/* not used */
-	pg_log_info("%s", message);
+	remember_error_sqlstate(result);
+	pg_log_info("%s", PQresultErrorMessage(result));
 }
 
 
@@ -363,7 +417,7 @@ CheckConnection(void)
 		if (!pset.cur_cmd_interactive)
 		{
 			pg_log_error("connection to server was lost");
-			exit(EXIT_BADCONN);
+			exit(classify_lost_connection_exit());
 		}
 
 		fprintf(stderr, _("The connection to the server was lost. Attempting reset: "));
@@ -439,6 +493,7 @@ AcceptResult(const PGresult *result, bool show_error)
 			case PGRES_BAD_RESPONSE:
 			case PGRES_NONFATAL_ERROR:
 			case PGRES_FATAL_ERROR:
+				remember_error_sqlstate(result);
 				OK = false;
 				break;
 

@@ -4332,7 +4332,7 @@ do_connect(enum trivalue reuse_previous_specification,
 	 * connection-dependent variables.  Keep the resynchronization logic in
 	 * sync with CheckConnection().
 	 */
-	PQsetNoticeProcessor(n_conn, NoticeProcessor, NULL);
+	PQsetNoticeReceiver(n_conn, NoticeReceiver, NULL);
 	pset.db = n_conn;
 	SyncVariables();
 	connection_warnings(false); /* Must be after SyncVariables */

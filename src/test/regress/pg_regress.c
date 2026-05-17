@@ -147,9 +147,11 @@ static bool any_test_crashed = false;
 static bool directory_exists(const char *dir);
 static void make_directory(const char *dir);
 
-static void test_status_print(bool ok, const char *testname, double runtime, bool parallel);
+static void test_status_print(bool ok, const char *testname, double runtime,
+							  bool parallel, const char *note);
 static void test_status_ok(const char *testname, double runtime, bool parallel);
-static void test_status_failed(const char *testname, double runtime, bool parallel);
+static void test_status_failed(const char *testname, double runtime, bool parallel,
+							   const char *note);
 static void bail_out(bool noatexit, const char *fmt, ...) pg_attribute_printf(2, 3);
 static void emit_tap_output(TAPtype type, const char *fmt, ...) pg_attribute_printf(2, 3);
 static void emit_tap_output_v(TAPtype type, const char *fmt, va_list argp) pg_attribute_printf(2, 0);
@@ -157,6 +159,34 @@ static void emit_tap_output_v(TAPtype type, const char *fmt, va_list argp) pg_at
 static StringInfo psql_start_command(void);
 static void psql_add_command(StringInfo buf, const char *query, ...) pg_attribute_printf(2, 3);
 static void psql_end_command(StringInfo buf, const char *database);
+
+/*
+ * Fine-grained psql exit codes emitted only when PG_REGRESS_PSQL is set in the
+ * child's environment (which initialize_environment() does).  Must match the
+ * values in src/bin/psql/settings.h.  A test that exits with one of the
+ * "_OTHER_CRASH" or "_CANNOT_CONNECT_NOW" codes is collateral damage from
+ * another test crashing the backend; its diff is just noise echoing the
+ * crash, so we suppress it and only emit the diff of the test that actually
+ * crashed.
+ */
+#define PSQL_EXIT_BADCONN_CANNOT_CONNECT_NOW 4
+#define PSQL_EXIT_BADCONN_BACKEND_CRASH      5
+#define PSQL_EXIT_BADCONN_OTHER_CRASH        6
+
+static bool
+exit_is_collateral_crash(int status)
+{
+	if (!WIFEXITED(status))
+		return false;
+	switch (WEXITSTATUS(status))
+	{
+		case PSQL_EXIT_BADCONN_CANNOT_CONNECT_NOW:
+		case PSQL_EXIT_BADCONN_OTHER_CRASH:
+			return true;
+		default:
+			return false;
+	}
+}
 
 /*
  * Convenience macros for printing TAP output with a more shorthand syntax
@@ -283,7 +313,8 @@ bail_out(bool noatexit, const char *fmt, ...)
  * required for both.
  */
 static void
-test_status_print(bool ok, const char *testname, double runtime, bool parallel)
+test_status_print(bool ok, const char *testname, double runtime, bool parallel,
+				  const char *note)
 {
 	int			testnumber = fail_count + success_count;
 
@@ -292,8 +323,12 @@ test_status_print(bool ok, const char *testname, double runtime, bool parallel)
 	 * vertically (assuming at most 9999 tests).  Testnames are prefixed with
 	 * a leading character to indicate being run in parallel or not. A leading
 	 * '+' indicates a parallel test, '-' indicates a single test.
+	 *
+	 * An optional "note" is appended on the same line (e.g. "exited with code
+	 * 1" or "collateral damage from a sibling crash"), so the reader gets the
+	 * failure reason without scanning for separate diag lines.
 	 */
-	emit_tap_output(TEST_STATUS, "%sok %-5i%*s %c %-*s %8.0f ms",
+	emit_tap_output(TEST_STATUS, "%sok %-5i%*s %c %-*s %8.0f ms%s%s",
 					(ok ? "" : "not "),
 					testnumber,
 	/* If ok, indent with four spaces matching "not " */
@@ -302,7 +337,9 @@ test_status_print(bool ok, const char *testname, double runtime, bool parallel)
 					(parallel ? '+' : '-'),
 	/* Testnames are padded to align runtimes */
 					TESTNAME_WIDTH, testname,
-					runtime);
+					runtime,
+					note ? "  " : "",
+					note ? note : "");
 }
 
 static void
@@ -310,11 +347,12 @@ test_status_ok(const char *testname, double runtime, bool parallel)
 {
 	success_count++;
 
-	test_status_print(true, testname, runtime, parallel);
+	test_status_print(true, testname, runtime, parallel, NULL);
 }
 
 static void
-test_status_failed(const char *testname, double runtime, bool parallel)
+test_status_failed(const char *testname, double runtime, bool parallel,
+				   const char *note)
 {
 	/*
 	 * Save failed tests in a buffer such that we can print a summary at the
@@ -329,7 +367,7 @@ test_status_failed(const char *testname, double runtime, bool parallel)
 
 	fail_count++;
 
-	test_status_print(false, testname, runtime, parallel);
+	test_status_print(false, testname, runtime, parallel, note);
 }
 
 
@@ -747,6 +785,15 @@ initialize_environment(void)
 	setenv("PG_ABS_BUILDDIR", outputdir, 1);
 	setenv("PG_LIBDIR", dlpath, 1);
 	setenv("PG_DLSUFFIX", DLSUFFIX, 1);
+
+	/*
+	 * Tell psql to use fine-grained exit codes for connection-loss situations
+	 * so we can recognize the test whose own backend crashed (or otherwise
+	 * died without a sibling-crash notice) and suppress diff output for the
+	 * sibling tests that got knocked over as collateral damage.  See
+	 * classify_lost_connection_exit() in psql for the exit-code semantics.
+	 */
+	setenv("PG_REGRESS_PSQL", "1", 1);
 
 	if (nolocale)
 	{
@@ -1716,36 +1763,50 @@ wait_for_tests(PID_TYPE * pids, int *statuses, instr_time *stoptimes,
 }
 
 /*
- * report nonzero exit code from a test process
+ * Build a short human-readable description of a failed test's exit status,
+ * for appending to the "not ok" line.  Returns NULL if there's nothing to
+ * say (i.e. the test exited cleanly and is not collateral damage).
  *
- * Also flag the run as having a crashed process when the exit status looks
- * like one: either the test binary was terminated by a signal, or psql
- * reports it lost its backend connection (EXIT_BADCONN == 2).  The diff
- * summary at the end of the run is skipped when this fires, since the diffs
- * from a crash are mostly collateral noise.
+ * Also flags the run as having a crashed process when the exit status looks
+ * like one: the test binary was terminated by a signal, or it returned a
+ * non-zero exit code.  The combined diff at the end of the run is skipped
+ * when this fires, since the diffs from a crash are mostly collateral noise.
+ * Collateral-damage status alone does not set the flag; the test that
+ * actually caused the crash sets it on its own row.
  */
-static void
-log_child_failure(int exitstatus)
+static const char *
+describe_child_failure(int exitstatus, bool collateral, char *buf, size_t bufsize)
 {
+	if (collateral)
+	{
+		snprintf(buf, bufsize,
+				 "(another test in this group crashed the server; diff suppressed)");
+		return buf;
+	}
+
 	if (WIFEXITED(exitstatus))
 	{
-		diag("(test process exited with exit code %d)",
-			 WEXITSTATUS(exitstatus));
+		if (WEXITSTATUS(exitstatus) == 0)
+			return NULL;
+		snprintf(buf, bufsize, "(exited with code %d)", WEXITSTATUS(exitstatus));
 		any_test_crashed = true;
+		return buf;
 	}
-	else if (WIFSIGNALED(exitstatus))
+	if (WIFSIGNALED(exitstatus))
 	{
 #if defined(WIN32)
-		diag("(test process was terminated by exception 0x%X)",
-			 WTERMSIG(exitstatus));
+		snprintf(buf, bufsize, "(terminated by exception 0x%X)",
+				 WTERMSIG(exitstatus));
 #else
-		diag("(test process was terminated by signal %d: %s)",
-			 WTERMSIG(exitstatus), pg_strsignal(WTERMSIG(exitstatus)));
+		snprintf(buf, bufsize, "(killed by signal %d: %s)",
+				 WTERMSIG(exitstatus), pg_strsignal(WTERMSIG(exitstatus)));
 #endif
 		any_test_crashed = true;
+		return buf;
 	}
-	else
-		diag("(test process exited with unrecognized status %d)", exitstatus);
+
+	snprintf(buf, bufsize, "(unrecognized exit status %d)", exitstatus);
+	return buf;
 }
 
 /*
@@ -1896,6 +1957,7 @@ run_schedule(const char *schedule, test_start_function startfunc,
 					   *el,
 					   *tl;
 			bool		differ = false;
+			bool		collateral = exit_is_collateral_crash(statuses[i]);
 
 			INSTR_TIME_SUBTRACT(stoptimes[i], starttimes[i]);
 
@@ -1905,40 +1967,51 @@ run_schedule(const char *schedule, test_start_function startfunc,
 			 * Compare resultfiles[j] with expectfiles[j] always. Tags are
 			 * optional but if there are tags, the tag list has the same
 			 * length as the other two lists.
+			 *
+			 * If this test was collateral damage from a backend crash caused
+			 * by some other test in this parallel group, the diff is just
+			 * pages of "server closed the connection" lines that drown out
+			 * the actually-useful diff from the culprit.  Skip running diff
+			 * entirely for those tests; the failed exit status alone is
+			 * enough to mark the test as failed, and the per-test diag line
+			 * emitted below points the reader at the real culprit.
 			 */
-			for (rl = resultfiles[i], el = expectfiles[i], tl = tags[i];
-				 rl != NULL;	/* rl and el have the same length */
-				 rl = rl->next, el = el->next,
-				 tl = tl ? tl->next : NULL)
+			if (!collateral)
 			{
-				bool		newdiff;
-
-				if (postfunc)
-					(*postfunc) (rl->str);
-				newdiff = results_differ(tests[i], rl->str, el->str);
-				if (newdiff && tl)
+				for (rl = resultfiles[i], el = expectfiles[i], tl = tags[i];
+					 rl != NULL;	/* rl and el have the same length */
+					 rl = rl->next, el = el->next,
+					 tl = tl ? tl->next : NULL)
 				{
-					diag("tag: %s", tl->str);
+					bool		newdiff;
+
+					if (postfunc)
+						(*postfunc) (rl->str);
+					newdiff = results_differ(tests[i], rl->str, el->str);
+					if (newdiff && tl)
+					{
+						diag("tag: %s", tl->str);
+					}
+					differ |= newdiff;
 				}
-				differ |= newdiff;
 			}
 
 			if (statuses[i] != 0)
 			{
-				test_status_failed(tests[i], INSTR_TIME_GET_MILLISEC(stoptimes[i]), (num_tests > 1));
-				log_child_failure(statuses[i]);
+				char		notebuf[128];
+				const char *note;
+
+				note = describe_child_failure(statuses[i], collateral,
+											  notebuf, sizeof(notebuf));
+				test_status_failed(tests[i], INSTR_TIME_GET_MILLISEC(stoptimes[i]),
+								   (num_tests > 1), note);
 			}
+			else if (differ)
+				test_status_failed(tests[i], INSTR_TIME_GET_MILLISEC(stoptimes[i]),
+								   (num_tests > 1), NULL);
 			else
-			{
-				if (differ)
-				{
-					test_status_failed(tests[i], INSTR_TIME_GET_MILLISEC(stoptimes[i]), (num_tests > 1));
-				}
-				else
-				{
-					test_status_ok(tests[i], INSTR_TIME_GET_MILLISEC(stoptimes[i]), (num_tests > 1));
-				}
-			}
+				test_status_ok(tests[i], INSTR_TIME_GET_MILLISEC(stoptimes[i]),
+							   (num_tests > 1));
 		}
 
 		for (i = 0; i < num_tests; i++)
@@ -2005,20 +2078,18 @@ run_single_test(const char *test, test_start_function startfunc,
 
 	if (exit_status != 0)
 	{
-		test_status_failed(test, INSTR_TIME_GET_MILLISEC(stoptime), false);
-		log_child_failure(exit_status);
+		char		notebuf[128];
+		const char *note;
+
+		/* A solo test can't be collateral damage from a sibling. */
+		note = describe_child_failure(exit_status, false,
+									  notebuf, sizeof(notebuf));
+		test_status_failed(test, INSTR_TIME_GET_MILLISEC(stoptime), false, note);
 	}
+	else if (differ)
+		test_status_failed(test, INSTR_TIME_GET_MILLISEC(stoptime), false, NULL);
 	else
-	{
-		if (differ)
-		{
-			test_status_failed(test, INSTR_TIME_GET_MILLISEC(stoptime), false);
-		}
-		else
-		{
-			test_status_ok(test, INSTR_TIME_GET_MILLISEC(stoptime), false);
-		}
-	}
+		test_status_ok(test, INSTR_TIME_GET_MILLISEC(stoptime), false);
 }
 
 /*
