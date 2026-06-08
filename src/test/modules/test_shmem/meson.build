@@ -25,12 +25,12 @@ tests += {
   'name': 'test_shmem',
   'sd': meson.current_source_dir(),
   'bd': meson.current_build_dir(),
-  'tap': {
+  'pytest': {
     'env': {
       'enable_injection_points': get_option('injection_points') ? 'yes' : 'no',
     },
     'tests': [
-      't/001_late_shmem_alloc.pl',
+      'pyt/test_001_late_shmem_alloc.py',
     ],
   },
 }
