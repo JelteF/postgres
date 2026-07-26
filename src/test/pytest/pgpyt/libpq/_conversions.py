@@ -101,6 +101,25 @@ register_type_info("float8", 701, 1022, float)
 register_type_info("numeric", 1700, 1231, decimal.Decimal)
 register_type_info("text", 25, 1009, str)
 register_type_info("varchar", 1043, 1015, str)
+
+
+# The escape format only writes \\ and \ooo (for non-printable bytes), all
+# other bytes are their ASCII character.
+_BYTEA_ESCAPE_RE = re.compile(rb"\\(\\|[0-7]{3})")
+
+
+def _parse_bytea(value: str) -> bytes:
+    """bytea in either bytea_output format. A leading \\x can only mean hex,
+    because the escape format would write a backslash byte as \\\\."""
+    if value.startswith("\\x"):
+        return bytes.fromhex(value[2:])
+    return _BYTEA_ESCAPE_RE.sub(
+        lambda m: b"\\" if m[1] == b"\\" else bytes([int(m[1], 8)]),
+        value.encode("ascii"),
+    )
+
+
+register_type_info("bytea", 17, 1001, _parse_bytea)
 if sys.version_info >= (3, 11):
     _parse_time = datetime.time.fromisoformat
     _parse_datetime = datetime.datetime.fromisoformat
@@ -179,6 +198,7 @@ def simplify_query_results(results: list[tuple[Any, ...]]) -> Any:
 # an "unknown" parameter, which it cannot resolve when a function is overloaded
 # (generate_series($1, $2) being the common example).
 _BOOL_OID = 16
+_BYTEA_OID = 17
 _INT8_OID = 20
 _INT4_OID = 23
 _FLOAT8_OID = 701
@@ -210,18 +230,26 @@ def _param_oid(value: Any) -> int:
         return _NUMERIC_OID
     if isinstance(value, float):
         return _FLOAT8_OID
+    if isinstance(value, (bytes, bytearray, memoryview)):
+        return _BYTEA_OID
     return 0
 
 
 def _build_params(params: tuple[Any, ...]) -> tuple[int, Any, Any]:
     """Build the (nParams, paramTypes, paramValues) triple libpq's
     extended-protocol functions expect from a tuple of Python parameter values.
-    Values are passed in text format; ``None`` becomes a SQL NULL."""
+    Values are passed in text format; ``None`` becomes a SQL NULL, and
+    ``bytes`` a bytea."""
     if not params:
         return 0, None, None
     values = (ctypes.c_char_p * len(params))()
     types = (ctypes.c_uint * len(params))()
     for i, p in enumerate(params):
-        values[i] = None if p is None else str(p).encode()
+        if p is None:
+            values[i] = None
+        elif isinstance(p, (bytes, bytearray, memoryview)):
+            values[i] = b"\\x" + bytes(p).hex().encode()
+        else:
+            values[i] = str(p).encode()
         types[i] = _param_oid(p)
     return len(params), types, values
