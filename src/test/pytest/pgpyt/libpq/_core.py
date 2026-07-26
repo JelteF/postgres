@@ -522,6 +522,7 @@ class PGconn(contextlib.AbstractContextManager):
     def _sql_impl(self, query: str, *params: Any, simplify_result: bool = True) -> Any:
         """The actual PQexecParams call behind sql()/background_sql()."""
         __tracebackhide__ = True  # Don't show in pytest stack traces
+        self._check_client_encoding()
         nparams, types, values = _build_params(params)
         res = self._lib.PQexecParams(
             self._handle, query.encode(), nparams, types, values, None, None, 0
@@ -735,6 +736,20 @@ class PGconn(contextlib.AbstractContextManager):
                 # dropping the results of the statements after it.
                 raise LibpqError("unexpected extra result after COPY")
 
+    def _check_client_encoding(self) -> None:
+        """All text is encoded and decoded as UTF-8, so any other
+        client_encoding would make the server misread what's sent, and give
+        wrong text or a UnicodeDecodeError for what it sends back."""
+        encoding_id = self._lib.PQclientEncoding(self._handle)
+        # A broken connection has none, and its actual error comes from libpq.
+        if encoding_id == -1:
+            return
+        encoding = self._lib.pg_encoding_to_char(encoding_id).decode()
+        if encoding != "UTF8":
+            raise NotImplementedError(
+                f"client_encoding {encoding} is not supported, only UTF8"
+            )
+
     def _result_or_raise(self, res: PGresult, *, simplify_result: bool = True) -> Any:
         """Turn a PGresult into a Python value, raising LibpqError on any error
         status. Shared by sql() and the extended-protocol helpers. With
@@ -742,6 +757,9 @@ class PGconn(contextlib.AbstractContextManager):
         care about the row count don't have to guess whether a bare value means
         one row, one column, or none."""
         __tracebackhide__ = True  # Don't show in pytest stack traces
+        # Before decoding anything, also for the result of a query that
+        # changed client_encoding.
+        self._check_client_encoding()
         try:
             value = self._result_value(res, simplify_result=simplify_result)
         except LibpqError as e:
@@ -819,6 +837,7 @@ class PGconn(contextlib.AbstractContextManager):
     def _escape(self, func: Any, s: str) -> str:
         __tracebackhide__ = True  # Don't show in pytest stack traces
         self._check_pending()
+        self._check_client_encoding()
         raw = s.encode()
         ptr = func(self._handle, raw, len(raw))
         if not ptr:
@@ -843,6 +862,7 @@ class PGconn(contextlib.AbstractContextManager):
         if name is None:
             self._prepared_seq += 1
             name = f"__p{self._prepared_seq}"
+        self._check_client_encoding()
         res = self._lib.PQprepare(self._handle, name.encode(), query.encode(), 0, None)
         with PGresult(self._lib, res) as result:
             self._result_or_raise(result)
@@ -853,6 +873,8 @@ class PGconn(contextlib.AbstractContextManager):
         background_exec(); like _sql_impl it runs without the pending guard so
         the worker thread can use it."""
         __tracebackhide__ = True  # Don't show in pytest stack traces
+        self._check_client_encoding()
+
         # PQexecPrepared takes no paramTypes: the types were fixed at Parse.
         nparams, _types, values = _build_params(params)
         res = self._lib.PQexecPrepared(
@@ -1004,6 +1026,10 @@ class Libpq(ctypes.CDLL):
         caller closes, e.g. by using it as a context manager. Raises
         LibpqError if the connection fails.
         """
+        # NOTE: We only support UTF8 as client_encoding for now, so all text is
+        # encoded and decoded as UTF-8. The server converts from and to the
+        # database's encoding.
+        opts.setdefault("client_encoding", "UTF8")
         conn_p = self.PQconnectdb(connstr(opts).encode())
 
         if self.PQstatus(conn_p) != ConnectionStatus.OK:

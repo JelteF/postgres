@@ -156,6 +156,12 @@ def _declare_prototypes(lib: ctypes.CDLL) -> None:
     lib.PQtransactionStatus.restype = ctypes.c_int
     lib.PQtransactionStatus.argtypes = [_PGconn_p]
 
+    lib.PQclientEncoding.restype = ctypes.c_int
+    lib.PQclientEncoding.argtypes = [_PGconn_p]
+
+    lib.pg_encoding_to_char.restype = ctypes.c_char_p
+    lib.pg_encoding_to_char.argtypes = [ctypes.c_int]
+
     lib.PQlibVersion.restype = ctypes.c_int
     lib.PQlibVersion.argtypes = []
 
