@@ -1682,6 +1682,39 @@ PQsendQueryPrepared(PGconn *conn,
 						   resultFormat);
 }
 
+#ifdef WIN32
+/*
+ * readPendingInput: try to rescue a FATAL error before sending a command
+ *
+ * This should be called right before sending a command on an idle connection.
+ * If the server closed the connection while we were idle, it probably sent us
+ * a FATAL error first (e.g. due to idle_in_transaction_session_timeout or
+ * pg_terminate_backend()).  Sending our command then makes the server's OS
+ * answer with an RST, and when Winsock receives an RST it discards any data we
+ * have not read yet.  So before sending, try to read the error into our own
+ * buffer, where it's safe from that.  We don't process it here, that happens
+ * when reading the results of the command, just like on platforms where unread
+ * data survives the RST.
+ *
+ * Don't read if there's already something in our buffer.  An earlier
+ * PQconsumeInput() call might have read the error, and then we'd run into the
+ * closure of the connection and report that before the error that explains it.
+ * For the same reason we read only once, which on an encrypted connection
+ * means a single record.  So this is a best-effort attempt: the error is still
+ * lost if e.g. an unread notification precedes it.
+ *
+ * Returns false if reading failed, with conn->errorMessage set.
+ */
+static bool
+readPendingInput(PGconn *conn)
+{
+	if (conn->inStart < conn->inEnd)
+		return true;
+
+	return pqReadData(conn) >= 0;
+}
+#endif
+
 /*
  * PQsendQueryStart
  *	Common startup code for PQsendQuery and sibling routines
@@ -1714,6 +1747,12 @@ PQsendQueryStart(PGconn *conn, bool newQuery)
 		libpq_append_conn_error(conn, "another command is already in progress");
 		return false;
 	}
+
+#ifdef WIN32
+	/* Avoid losing a FATAL error, see readPendingInput() */
+	if (conn->asyncStatus == PGASYNC_IDLE && !readPendingInput(conn))
+		return false;
+#endif
 
 	if (conn->pipelineStatus != PQ_PIPELINE_OFF)
 	{
@@ -3078,6 +3117,12 @@ PQnfn(PGconn *conn, int fnid, int *result_buf, int buf_size, int *result_len,
 		libpq_append_conn_error(conn, "connection in wrong state");
 		return NULL;
 	}
+
+#ifdef WIN32
+	/* Avoid losing a FATAL error, see readPendingInput() */
+	if (!readPendingInput(conn))
+		return NULL;
+#endif
 
 	return pqFunctionCall3(conn, fnid,
 						   result_buf, buf_size, result_len,
