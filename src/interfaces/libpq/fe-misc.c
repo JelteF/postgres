@@ -981,14 +981,47 @@ pqSendSome(PGconn *conn, int len)
 	{
 		/* conn->write_err_msg should be set up already */
 		conn->outCount = 0;
-		/* Absorb input data if any, and detect socket closure */
-		if (conn->sock != PGINVALID_SOCKET)
+
+		/*
+		 * Absorb input data if any, and detect socket closure.  But if we
+		 * already have unprocessed input, it might contain the error that
+		 * explains the closure, so let the caller process that first.
+		 */
+		if (conn->sock != PGINVALID_SOCKET && conn->inStart == conn->inEnd)
 		{
 			if (pqReadData(conn) < 0)
 				return -1;
 		}
 		return 0;
 	}
+
+#ifdef WIN32
+
+	/*
+	 * If the server closed the connection, it probably sent us a FATAL error
+	 * first (e.g. due to idle_in_transaction_session_timeout or
+	 * pg_terminate_backend()).  Sending anything after that makes the
+	 * server's OS answer with an RST, and when Winsock receives an RST it
+	 * discards any data we have not read yet.  So before sending, try to read
+	 * the error into our own buffer, where it's safe from that.  It's
+	 * processed once the caller reads results, just like on platforms where
+	 * unread data survives the RST.
+	 *
+	 * If we'd also read the EOF that follows the error, before the error has
+	 * been processed, that would hide the error.  So read only once, and only
+	 * if our buffer is empty.  This makes it a best-effort attempt: e.g. on
+	 * an encrypted connection a single read only returns one record, so the
+	 * error is still lost if there's an unread notification in front of it.
+	 *
+	 * Don't do this while still connecting, because then the connection code
+	 * controls what is read.
+	 *
+	 * If this finds that the connection is closed, the check below handles
+	 * it.
+	 */
+	if (conn->status == CONNECTION_OK && conn->inStart == conn->inEnd)
+		(void) pqReadData(conn);
+#endif
 
 	if (conn->sock == PGINVALID_SOCKET)
 	{
