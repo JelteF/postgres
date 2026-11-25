@@ -533,6 +533,18 @@ static void adjust_foreign_grouping_path_cost(PlannerInfo *root,
 											  int *p_disabled_nodes,
 											  Cost *p_startup_cost,
 											  Cost *p_run_cost);
+static Path *make_remote_join_input_path(RelOptInfo *rel,
+										 PgFdwRelationInfo *func_fpinfo);
+static void cost_remote_hashjoin(PlannerInfo *root, RelOptInfo *joinrel,
+								 Path *outer_path, Path *inner_path,
+								 JoinType jointype, JoinPathExtraData *extra,
+								 List *restrictlist);
+static void estimate_remote_hashjoin_cost(PlannerInfo *root,
+										  RelOptInfo *joinrel,
+										  RelOptInfo *outerrel,
+										  RelOptInfo *innerrel,
+										  JoinType jointype,
+										  JoinPathExtraData *extra);
 static bool ec_member_matches_foreign(PlannerInfo *root, RelOptInfo *rel,
 									  EquivalenceClass *ec, EquivalenceMember *em,
 									  void *arg);
@@ -3616,6 +3628,17 @@ estimate_path_cost_size(PlannerInfo *root,
 			run_cost += nrows * join_cost.per_tuple;
 			nrows = clamp_row_est(nrows * fpinfo->joinclause_sel);
 			run_cost += nrows * remote_conds_cost.per_tuple;
+
+			/*
+			 * If the foreign server can use a hash join, use what that would
+			 * cost if we did it ourselves instead of the above.  See
+			 * estimate_remote_hashjoin_cost().
+			 */
+			if (fpinfo->remote_hashjoin)
+			{
+				startup_cost = fpinfo->remote_hashjoin_startup_cost;
+				run_cost = fpinfo->remote_hashjoin_run_cost;
+			}
 		}
 		else if (IS_UPPER_REL(foreignrel))
 		{
@@ -3994,6 +4017,145 @@ adjust_foreign_grouping_path_cost(PlannerInfo *root,
 		*p_startup_cost *= sort_multiplier;
 		*p_run_cost *= sort_multiplier;
 	}
+}
+
+/*
+ * Build a dummy path for one side of a pushed down join.  It carries the cost
+ * and size of computing that side on the foreign server, so that the
+ * planner's join costing functions can be used to cost the remote join.
+ *
+ * func_fpinfo is the stub fpinfo to use if the side is a FUNCTION RTE that
+ * was absorbed into the join, because such a rel has no fdw_private.
+ */
+static Path *
+make_remote_join_input_path(RelOptInfo *rel, PgFdwRelationInfo *func_fpinfo)
+{
+	PgFdwRelationInfo *fpinfo = func_fpinfo ? func_fpinfo :
+		(PgFdwRelationInfo *) rel->fdw_private;
+	Path	   *path = makeNode(Path);
+
+	path->parent = rel;
+	path->pathtarget = rel->reltarget;
+	path->rows = fpinfo->rows;
+	path->startup_cost = fpinfo->rel_startup_cost;
+	path->total_cost = fpinfo->rel_startup_cost + fpinfo->rel_run_cost;
+
+	return path;
+}
+
+/*
+ * Cost a hash join on the foreign server with the given input paths, and
+ * store the result in the joinrel's fpinfo if it's cheaper than what's there.
+ */
+static void
+cost_remote_hashjoin(PlannerInfo *root, RelOptInfo *joinrel,
+					 Path *outer_path, Path *inner_path,
+					 JoinType jointype, JoinPathExtraData *extra,
+					 List *restrictlist)
+{
+	PgFdwRelationInfo *fpinfo = (PgFdwRelationInfo *) joinrel->fdw_private;
+	HashPath   *hash_path = makeNode(HashPath);
+	JoinCostWorkspace workspace;
+	Cost		total_cost;
+
+	/* Like for a local hash join, only join clauses can be hash clauses */
+	foreach_node(RestrictInfo, rinfo, fpinfo->joinclauses)
+	{
+		if (rinfo->can_join && OidIsValid(rinfo->hashjoinoperator) &&
+			clause_sides_match_join(rinfo, outer_path->parent->relids,
+									inner_path->parent->relids))
+			hash_path->path_hashclauses = lappend(hash_path->path_hashclauses,
+												  rinfo);
+	}
+
+	if (hash_path->path_hashclauses == NIL)
+		return;
+
+	/*
+	 * The target list is left empty, because estimate_path_cost_size() adds
+	 * the cost of evaluating it for every foreign path.
+	 */
+	hash_path->jpath.path.parent = joinrel;
+	hash_path->jpath.path.pathtarget = create_empty_pathtarget();
+	hash_path->jpath.jointype = jointype;
+	hash_path->jpath.inner_unique = extra->inner_unique;
+	hash_path->jpath.outerjoinpath = outer_path;
+	hash_path->jpath.innerjoinpath = inner_path;
+	hash_path->jpath.joinrestrictinfo = restrictlist;
+
+	initial_cost_hashjoin(root, &workspace, jointype,
+						  hash_path->path_hashclauses,
+						  outer_path, inner_path, extra, false);
+	final_cost_hashjoin(root, hash_path, &workspace, extra);
+
+	total_cost = hash_path->jpath.path.total_cost;
+	if (fpinfo->remote_hashjoin &&
+		total_cost >= fpinfo->remote_hashjoin_startup_cost +
+		fpinfo->remote_hashjoin_run_cost)
+		return;
+
+	fpinfo->remote_hashjoin = true;
+	fpinfo->remote_hashjoin_startup_cost = hash_path->jpath.path.startup_cost;
+	fpinfo->remote_hashjoin_run_cost = total_cost -
+		hash_path->jpath.path.startup_cost;
+}
+
+/*
+ * Estimate the cost of computing a join on the foreign server with a hash
+ * join, for when we're not using remote estimates.
+ *
+ * We don't know what join strategy the foreign server is going to use.  But
+ * when there are pushed down clauses that can be hashed, it can at least use
+ * a hash join, just like we could.  So we cost the remote join with the
+ * planner's own hash join costing, using the remote costs of the two sides as
+ * the inputs.  The result is stored in the joinrel's fpinfo.
+ */
+static void
+estimate_remote_hashjoin_cost(PlannerInfo *root, RelOptInfo *joinrel,
+							  RelOptInfo *outerrel, RelOptInfo *innerrel,
+							  JoinType jointype, JoinPathExtraData *extra)
+{
+	PgFdwRelationInfo *fpinfo = (PgFdwRelationInfo *) joinrel->fdw_private;
+	PgFdwRelationInfo *fpinfo_o = fpinfo->outer_func_fpinfo ?
+		fpinfo->outer_func_fpinfo :
+		(PgFdwRelationInfo *) outerrel->fdw_private;
+	PgFdwRelationInfo *fpinfo_i = fpinfo->inner_func_fpinfo ?
+		fpinfo->inner_func_fpinfo :
+		(PgFdwRelationInfo *) innerrel->fdw_private;
+	Path	   *outer_path = make_remote_join_input_path(outerrel,
+														 fpinfo->outer_func_fpinfo);
+	Path	   *inner_path = make_remote_join_input_path(innerrel,
+														 fpinfo->inner_func_fpinfo);
+	List	   *restrictlist;
+
+	/*
+	 * foreign_join_ok() pulls the remote conditions of the joining relations
+	 * up into this join, but their cost is already part of the inputs.
+	 */
+	restrictlist = list_concat_copy(fpinfo->joinclauses, fpinfo->remote_conds);
+	restrictlist = list_difference_ptr(restrictlist, fpinfo_o->remote_conds);
+	restrictlist = list_difference_ptr(restrictlist, fpinfo_i->remote_conds);
+
+	fpinfo->remote_hashjoin = false;
+	cost_remote_hashjoin(root, joinrel, outer_path, inner_path,
+						 jointype, extra, restrictlist);
+
+	/*
+	 * We only get called for one order of the inputs, but the foreign server
+	 * can also build the hash table on the other side.  We can use the same
+	 * extra for that order, because the planner can't prove the inner side of
+	 * a foreign join unique for either order (that needs a unique index).
+	 */
+	Assert(!extra->inner_unique);
+	if (jointype == JOIN_INNER || jointype == JOIN_FULL)
+		cost_remote_hashjoin(root, joinrel, inner_path, outer_path,
+							 jointype, extra, restrictlist);
+	else if (jointype == JOIN_LEFT)
+		cost_remote_hashjoin(root, joinrel, inner_path, outer_path,
+							 JOIN_RIGHT, extra, restrictlist);
+	else if (jointype == JOIN_RIGHT)
+		cost_remote_hashjoin(root, joinrel, inner_path, outer_path,
+							 JOIN_LEFT, extra, restrictlist);
 }
 
 /*
@@ -7860,9 +8022,19 @@ postgresGetForeignJoinPaths(PlannerInfo *root,
 	 * selectivity here while we have special join info.
 	 */
 	if (!fpinfo->use_remote_estimate)
+	{
 		fpinfo->joinclause_sel = clauselist_selectivity(root, fpinfo->joinclauses,
 														0, fpinfo->jointype,
 														extra->sjinfo);
+
+		/*
+		 * Likewise estimate what a hash join would cost on the foreign
+		 * server, while we have the information that the hash join costing
+		 * functions need.
+		 */
+		estimate_remote_hashjoin_cost(root, joinrel, outerrel, innerrel,
+									  jointype, extra);
+	}
 
 	/* Estimate costs for bare join relation */
 	estimate_path_cost_size(root, joinrel, NIL, NIL, NULL,
