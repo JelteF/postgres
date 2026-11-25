@@ -284,6 +284,34 @@ ORDER BY c2;
 DROP FUNCTION local_filter(int);
 DROP FUNCTION local_project(int);
 
+-- Without remote estimates we don't know what join strategy the foreign
+-- server is going to use for a pushed down join.  With an equality join
+-- clause it can use a hash join though, just like we could.  So pushing the
+-- join down should not look more expensive than fetching both sides and
+-- joining them locally.
+EXPLAIN (VERBOSE, COSTS OFF)
+SELECT t1.c1, t2.c1 FROM ft1 t1 JOIN ft1 t2 ON (t1.c1 = t2.c1);
+-- Building a hash table on a column with only a few distinct values is
+-- expensive, because each probe has to look at many rows.  The foreign server
+-- can build it on the other side of the join instead though, so the order in
+-- which the tables are written should not matter.
+CREATE TABLE "S 1".small_tbl (c1 int);
+CREATE TABLE "S 1".large_tbl (c1 int, c2 int);
+INSERT INTO "S 1".small_tbl SELECT generate_series(1, 3);
+INSERT INTO "S 1".large_tbl SELECT id, id % 3 + 1 FROM generate_series(1, 20000) id;
+ANALYZE "S 1".small_tbl, "S 1".large_tbl;
+CREATE FOREIGN TABLE ft_small (c1 int)
+  SERVER loopback OPTIONS (schema_name 'S 1', table_name 'small_tbl');
+CREATE FOREIGN TABLE ft_large (c1 int, c2 int)
+  SERVER loopback OPTIONS (schema_name 'S 1', table_name 'large_tbl');
+ANALYZE ft_small, ft_large;
+EXPLAIN (VERBOSE, COSTS OFF)
+SELECT s.c1, l.c1 FROM ft_small s JOIN ft_large l ON (s.c1 = l.c2);
+EXPLAIN (VERBOSE, COSTS OFF)
+SELECT s.c1, l.c1 FROM ft_large l JOIN ft_small s ON (s.c1 = l.c2);
+DROP FOREIGN TABLE ft_small, ft_large;
+DROP TABLE "S 1".small_tbl, "S 1".large_tbl;
+
 -- ===================================================================
 -- test subscription
 -- ===================================================================
