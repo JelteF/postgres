@@ -281,6 +281,12 @@ SELECT local_project(c2), count(*) FROM ft1 GROUP BY c2 ORDER BY c2;
 EXPLAIN (VERBOSE, COSTS OFF)
 SELECT c2, count(*) FROM ft1 GROUP BY c2 HAVING local_filter(count(*)::int)
 ORDER BY c2;
+-- A local qual also means that a local sort has fewer rows to sort than a
+-- remote one, which has to sort all rows that we retrieve.  With a cheap
+-- qual, where the sort is done is decided by the cost of the sort itself.
+ALTER FUNCTION local_filter(int) COST 1;
+EXPLAIN (VERBOSE, COSTS OFF)
+SELECT c1 FROM ft1 WHERE local_filter(c1) ORDER BY c1;
 DROP FUNCTION local_filter(int);
 DROP FUNCTION local_project(int);
 
@@ -309,6 +315,15 @@ EXPLAIN (VERBOSE, COSTS OFF)
 SELECT s.c1, l.c1 FROM ft_small s JOIN ft_large l ON (s.c1 = l.c2);
 EXPLAIN (VERBOSE, COSTS OFF)
 SELECT s.c1, l.c1 FROM ft_large l JOIN ft_small s ON (s.c1 = l.c2);
+-- With a local qual the LIMIT can't be pushed down.  The foreign server can
+-- often return the rows of a table in order without sorting all of them
+-- first though, e.g. by using an index.  So we should still push down the
+-- sort, instead of fetching the whole table to sort it locally.  Make
+-- fetching rows cheap, so that the latter becomes a real alternative.
+ALTER SERVER loopback OPTIONS (ADD fdw_tuple_cost '0.01');
+EXPLAIN (VERBOSE, COSTS OFF)
+SELECT c1 FROM ft_large WHERE random() < 1 ORDER BY c1 LIMIT 1;
+ALTER SERVER loopback OPTIONS (DROP fdw_tuple_cost);
 DROP FOREIGN TABLE ft_small, ft_large;
 DROP TABLE "S 1".small_tbl, "S 1".large_tbl;
 

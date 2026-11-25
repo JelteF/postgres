@@ -324,6 +324,20 @@ ORDER BY c2;
    Remote SQL: SELECT c2, count(*) FROM "S 1"."T 1" GROUP BY 1 ORDER BY c2 ASC NULLS LAST
 (5 rows)
 
+-- A local qual also means that a local sort has fewer rows to sort than a
+-- remote one, which has to sort all rows that we retrieve.  With a cheap
+-- qual, where the sort is done is decided by the cost of the sort itself.
+ALTER FUNCTION local_filter(int) COST 1;
+EXPLAIN (VERBOSE, COSTS OFF)
+SELECT c1 FROM ft1 WHERE local_filter(c1) ORDER BY c1;
+                                QUERY PLAN                                 
+---------------------------------------------------------------------------
+ Foreign Scan on public.ft1
+   Output: c1
+   Filter: local_filter(ft1.c1)
+   Remote SQL: SELECT "C 1" FROM "S 1"."T 1" ORDER BY "C 1" ASC NULLS LAST
+(4 rows)
+
 DROP FUNCTION local_filter(int);
 DROP FUNCTION local_project(int);
 -- Without remote estimates we don't know what join strategy the foreign
@@ -375,6 +389,25 @@ SELECT s.c1, l.c1 FROM ft_large l JOIN ft_small s ON (s.c1 = l.c2);
    Remote SQL: SELECT r2.c1, r1.c1 FROM ("S 1".large_tbl r1 INNER JOIN "S 1".small_tbl r2 ON (((r1.c2 = r2.c1))))
 (4 rows)
 
+-- With a local qual the LIMIT can't be pushed down.  The foreign server can
+-- often return the rows of a table in order without sorting all of them
+-- first though, e.g. by using an index.  So we should still push down the
+-- sort, instead of fetching the whole table to sort it locally.  Make
+-- fetching rows cheap, so that the latter becomes a real alternative.
+ALTER SERVER loopback OPTIONS (ADD fdw_tuple_cost '0.01');
+EXPLAIN (VERBOSE, COSTS OFF)
+SELECT c1 FROM ft_large WHERE random() < 1 ORDER BY c1 LIMIT 1;
+                                  QUERY PLAN                                   
+-------------------------------------------------------------------------------
+ Limit
+   Output: c1
+   ->  Foreign Scan on public.ft_large
+         Output: c1
+         Filter: (random() < '1'::double precision)
+         Remote SQL: SELECT c1 FROM "S 1".large_tbl ORDER BY c1 ASC NULLS LAST
+(6 rows)
+
+ALTER SERVER loopback OPTIONS (DROP fdw_tuple_cost);
 DROP FOREIGN TABLE ft_small, ft_large;
 DROP TABLE "S 1".small_tbl, "S 1".large_tbl;
 -- ===================================================================
