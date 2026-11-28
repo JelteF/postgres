@@ -107,6 +107,7 @@ AlterTSDictionaryStmt
 AlterTableCmd
 AlterTableMoveAllStmt
 AlterTablePass
+AlterTableQueue
 AlterTableSpaceOptionsStmt
 AlterTableStmt
 AlterTableType

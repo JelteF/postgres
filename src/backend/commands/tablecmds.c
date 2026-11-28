@@ -173,7 +173,7 @@ typedef enum AlterTablePass
 typedef struct AlteredTableInfo
 {
 	/* Information saved before any work commences: */
-	Oid			relid;			/* Relation to work on */
+	Oid			relid;			/* Relation to work on, hash key */
 	char		relkind;		/* Its relkind */
 	TupleDesc	oldDesc;		/* Pre-modification tuple descriptor */
 
@@ -329,6 +329,23 @@ struct DropRelationCallbackState
 	char		actual_relkind;
 	char		actual_relpersistence;
 };
+
+/*
+ * The ALTER TABLE work queue.  The many functions that work on it only need
+ * the List of AlteredTableInfos and get a pointer to that as a "List **wqueue"
+ * argument.  ATGetQueueEntry() also needs to find the AlteredTableInfo of a
+ * given table.  Searching the List for that would make altering a table with
+ * many children O(N^2), so there's a hash table for it too.  To get from a
+ * wqueue pointer to that hash table, the List has to be the first field.
+ */
+typedef struct AlterTableQueue
+{
+	List	   *tabs;			/* AlteredTableInfos, in the order of creation */
+	HTAB	   *tabs_by_relid;	/* the same AlteredTableInfos, or NULL if none */
+} AlterTableQueue;
+
+StaticAssertDecl(offsetof(AlterTableQueue, tabs) == 0,
+				 "tabs must be the first field of AlterTableQueue");
 
 /* Alter table target-type flags for ATSimplePermissions */
 #define		ATT_TABLE				0x0001
@@ -4924,7 +4941,8 @@ ATController(AlterTableStmt *parsetree,
 			 Relation rel, List *cmds, bool recurse, LOCKMODE lockmode,
 			 AlterTableUtilityContext *context)
 {
-	List	   *wqueue = NIL;
+	AlterTableQueue queue = {0};
+	List	  **wqueue = &queue.tabs;
 	ListCell   *lcmd;
 
 	/* Phase 1: preliminary examination of commands, create work queue */
@@ -4932,17 +4950,17 @@ ATController(AlterTableStmt *parsetree,
 	{
 		AlterTableCmd *cmd = (AlterTableCmd *) lfirst(lcmd);
 
-		ATPrepCmd(&wqueue, rel, cmd, recurse, false, lockmode, context);
+		ATPrepCmd(wqueue, rel, cmd, recurse, false, lockmode, context);
 	}
 
 	/* Close the relation, but keep lock until commit */
 	relation_close(rel, NoLock);
 
 	/* Phase 2: update system catalogs */
-	ATRewriteCatalogs(&wqueue, lockmode, context);
+	ATRewriteCatalogs(wqueue, lockmode, context);
 
 	/* Phase 3: scan/rewrite tables as needed, and run afterStmts */
-	ATRewriteTables(parsetree, &wqueue, lockmode, context);
+	ATRewriteTables(parsetree, wqueue, lockmode, context);
 }
 
 /*
@@ -6630,22 +6648,24 @@ ATRewriteTable(AlteredTableInfo *tab, Oid OIDNewHeap)
 static AlteredTableInfo *
 ATGetQueueEntry(List **wqueue, Relation rel)
 {
+	AlterTableQueue *queue = (AlterTableQueue *) wqueue;
 	Oid			relid = RelationGetRelid(rel);
 	AlteredTableInfo *tab;
-	ListCell   *ltab;
+	bool		found;
 
-	foreach(ltab, *wqueue)
-	{
-		tab = (AlteredTableInfo *) lfirst(ltab);
-		if (tab->relid == relid)
-			return tab;
-	}
+	if (queue->tabs_by_relid == NULL)
+		queue->tabs_by_relid = hash_make(AlteredTableInfo, relid,
+										 "ALTER TABLE work queue", 32);
+
+	tab = hash_search(queue->tabs_by_relid, &relid, HASH_ENTER, &found);
+	if (found)
+		return tab;
 
 	/*
 	 * Not there, so add it.  Note that we make a copy of the relation's
 	 * existing descriptor before anything interesting can happen to it.
 	 */
-	tab = palloc0_object(AlteredTableInfo);
+	memset(tab, 0, sizeof(AlteredTableInfo));
 	tab->relid = relid;
 	tab->rel = NULL;			/* set later */
 	tab->relkind = rel->rd_rel->relkind;
