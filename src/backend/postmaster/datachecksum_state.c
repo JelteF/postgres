@@ -233,6 +233,7 @@
 #include "tcop/tcopprot.h"
 #include "utils/builtins.h"
 #include "utils/fmgroids.h"
+#include "utils/hsearch.h"
 #include "utils/injection_point.h"
 #include "utils/lsyscache.h"
 #include "utils/ps_status.h"
@@ -1932,16 +1933,21 @@ DataChecksumsWorkerMain(Datum arg)
 	for (;;)
 	{
 		List	   *CurrentTempTables;
+		HTAB	   *current;
 		int			numleft;
 		char		activity[64];
 
 		CurrentTempTables = BuildRelationList(true, false);
+		current = hashset_make(Oid, "current temp tables", 32);
+		foreach_oid(tmptbloid, CurrentTempTables)
+			hashset_insert(current, &tmptbloid);
 		numleft = 0;
 		foreach_oid(tmptbloid, InitialTempTableList)
 		{
-			if (list_member_oid(CurrentTempTables, tmptbloid))
+			if (hash_contains(current, &tmptbloid))
 				numleft++;
 		}
+		hash_destroy(current);
 		list_free(CurrentTempTables);
 
 #ifdef USE_INJECTION_POINTS
