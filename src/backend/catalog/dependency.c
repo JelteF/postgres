@@ -83,6 +83,7 @@
 #include "rewrite/rewriteRemove.h"
 #include "storage/lmgr.h"
 #include "utils/fmgroids.h"
+#include "utils/hsearch.h"
 #include "utils/lsyscache.h"
 #include "utils/syscache.h"
 
@@ -117,7 +118,25 @@ struct ObjectAddresses
 	ObjectAddressExtra *extras; /* => palloc'd array, or NULL if not used */
 	int			numrefs;		/* current number of references */
 	int			maxrefs;		/* current size of palloc'd array(s) */
+	HTAB	   *index;			/* ObjectAddressIndexEntry per object, or NULL */
 };
+
+/*
+ * Dropping many objects at once would be O(N^2) if each of them was searched
+ * for in the array, so an array with extras also has a hash table to find an
+ * object's item.
+ *
+ * Sub-objects are entered under the object they are part of, because a lookup
+ * needs to find those too.  It's rare for an object to have more than one item
+ * in the array though, so we only store the position if there is one item and
+ * search the whole array otherwise.
+ */
+typedef struct
+{
+	ObjectAddress key;			/* always has objectSubId 0 */
+	int			nitems;			/* number of items for this object */
+	int			pos;			/* position in refs, if nitems is 1 */
+} ObjectAddressIndexEntry;
 
 /* typedef ObjectAddresses appears in dependency.h */
 
@@ -2837,6 +2856,7 @@ new_object_addresses(void)
 	addrs->maxrefs = 32;
 	addrs->refs = palloc_array(ObjectAddress, addrs->maxrefs);
 	addrs->extras = NULL;		/* until/unless needed */
+	addrs->index = NULL;		/* until/unless needed */
 
 	return addrs;
 }
@@ -2890,6 +2910,25 @@ add_exact_object_address(const ObjectAddress *object,
 }
 
 /*
+ * Enter the item at the given position into the index of an ObjectAddresses
+ * array.
+ */
+static void
+object_address_index_add(ObjectAddresses *addrs, int pos)
+{
+	ObjectAddress key = addrs->refs[pos];
+	ObjectAddressIndexEntry *entry;
+	bool		found;
+
+	key.objectSubId = 0;
+	entry = hash_search(addrs->index, &key, HASH_ENTER, &found);
+	if (!found)
+		entry->nitems = 0;
+	entry->nitems++;
+	entry->pos = pos;
+}
+
+/*
  * Add an entry to an ObjectAddresses array.
  *
  * As above, but specify entry exactly and provide some "extra" data too.
@@ -2904,7 +2943,11 @@ add_exact_object_address_extra(const ObjectAddress *object,
 
 	/* allocate extra space if first time */
 	if (!addrs->extras)
+	{
 		addrs->extras = palloc_array(ObjectAddressExtra, addrs->maxrefs);
+		addrs->index = hash_make(ObjectAddressIndexEntry, key,
+								 "ObjectAddresses index", 32);
+	}
 
 	/* enlarge array if needed */
 	if (addrs->numrefs >= addrs->maxrefs)
@@ -2919,6 +2962,8 @@ add_exact_object_address_extra(const ObjectAddress *object,
 	itemextra = addrs->extras + addrs->numrefs;
 	*itemextra = *extra;
 	addrs->numrefs++;
+
+	object_address_index_add(addrs, addrs->numrefs - 1);
 }
 
 /*
@@ -2958,9 +3003,24 @@ object_address_present_add_flags(const ObjectAddress *object,
 								 ObjectAddresses *addrs)
 {
 	bool		result = false;
+	int			first = 0;
+	int			last = addrs->numrefs - 1;
 	int			i;
 
-	for (i = addrs->numrefs - 1; i >= 0; i--)
+	if (addrs->index)
+	{
+		ObjectAddress key = *object;
+		ObjectAddressIndexEntry *entry;
+
+		key.objectSubId = 0;
+		entry = hash_search(addrs->index, &key, HASH_FIND, NULL);
+		if (entry == NULL)
+			return false;
+		if (entry->nitems == 1)
+			first = last = entry->pos;
+	}
+
+	for (i = last; i >= first; i--)
 	{
 		ObjectAddress *thisobj = addrs->refs + i;
 
@@ -3097,6 +3157,9 @@ record_object_address_dependencies(const ObjectAddress *depender,
 void
 sort_object_addresses(ObjectAddresses *addrs)
 {
+	/* the index stores positions, which sorting would invalidate */
+	Assert(!addrs->index);
+
 	if (addrs->numrefs > 1)
 		qsort(addrs->refs, addrs->numrefs,
 			  sizeof(ObjectAddress),
@@ -3112,6 +3175,8 @@ free_object_addresses(ObjectAddresses *addrs)
 	pfree(addrs->refs);
 	if (addrs->extras)
 		pfree(addrs->extras);
+	if (addrs->index)
+		hash_destroy(addrs->index);
 	pfree(addrs);
 }
 
