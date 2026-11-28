@@ -97,6 +97,7 @@ typedef struct
 {
 	int			flags;			/* bitmask, see bit definitions below */
 	ObjectAddress dependee;		/* object whose deletion forced this one */
+	int			prev;			/* previous item of the same object, or -1 */
 } ObjectAddressExtra;
 
 /* ObjectAddressExtra flag bits */
@@ -127,15 +128,13 @@ struct ObjectAddresses
  * object's item.
  *
  * Sub-objects are entered under the object they are part of, because a lookup
- * needs to find those too.  It's rare for an object to have more than one item
- * in the array though, so we only store the position if there is one item and
- * search the whole array otherwise.
+ * needs to find those too.  The items of one object are chained together
+ * through ObjectAddressExtra.prev.
  */
 typedef struct
 {
 	ObjectAddress key;			/* always has objectSubId 0 */
-	int			nitems;			/* number of items for this object */
-	int			pos;			/* position in refs, if nitems is 1 */
+	int			last;			/* position of the last item of this object */
 } ObjectAddressIndexEntry;
 
 /* typedef ObjectAddresses appears in dependency.h */
@@ -2922,10 +2921,8 @@ object_address_index_add(ObjectAddresses *addrs, int pos)
 
 	key.objectSubId = 0;
 	entry = hash_search(addrs->index, &key, HASH_ENTER, &found);
-	if (!found)
-		entry->nitems = 0;
-	entry->nitems++;
-	entry->pos = pos;
+	addrs->extras[pos].prev = found ? entry->last : -1;
+	entry->last = pos;
 }
 
 /*
@@ -3003,79 +3000,66 @@ object_address_present_add_flags(const ObjectAddress *object,
 								 ObjectAddresses *addrs)
 {
 	bool		result = false;
-	int			first = 0;
-	int			last = addrs->numrefs - 1;
-	int			i;
+	ObjectAddress key = *object;
+	ObjectAddressIndexEntry *entry;
 
-	if (addrs->index)
-	{
-		ObjectAddress key = *object;
-		ObjectAddressIndexEntry *entry;
+	/* without extras there are no items yet, so there's no index either */
+	if (!addrs->index)
+		return false;
 
-		key.objectSubId = 0;
-		entry = hash_search(addrs->index, &key, HASH_FIND, NULL);
-		if (entry == NULL)
-			return false;
-		if (entry->nitems == 1)
-			first = last = entry->pos;
-	}
+	key.objectSubId = 0;
+	entry = hash_search(addrs->index, &key, HASH_FIND, NULL);
+	if (entry == NULL)
+		return false;
 
-	for (i = last; i >= first; i--)
+	for (int i = entry->last; i >= 0; i = addrs->extras[i].prev)
 	{
 		ObjectAddress *thisobj = addrs->refs + i;
+		ObjectAddressExtra *thisextra = addrs->extras + i;
 
-		if (object->classId == thisobj->classId &&
-			object->objectId == thisobj->objectId)
+		if (object->objectSubId == thisobj->objectSubId)
 		{
-			if (object->objectSubId == thisobj->objectSubId)
-			{
-				ObjectAddressExtra *thisextra = addrs->extras + i;
-
-				thisextra->flags |= flags;
-				result = true;
-			}
-			else if (thisobj->objectSubId == 0)
-			{
-				/*
-				 * We get here if we find a need to delete a column after
-				 * having already decided to drop its whole table.  Obviously
-				 * we no longer need to drop the subobject, so report that we
-				 * found the subobject in the array.  But don't plaster its
-				 * flags on the whole object.
-				 */
-				result = true;
-			}
-			else if (object->objectSubId == 0)
-			{
-				/*
-				 * We get here if we find a need to delete a whole table after
-				 * having already decided to drop one of its columns.  We
-				 * can't report that the whole object is in the array, but we
-				 * should mark the subobject with the whole object's flags.
-				 *
-				 * It might seem attractive to physically delete the column's
-				 * array entry, or at least mark it as no longer needing
-				 * separate deletion.  But that could lead to, e.g., dropping
-				 * the column's datatype before we drop the table, which does
-				 * not seem like a good idea.  This is a very rare situation
-				 * in practice, so we just take the hit of doing a separate
-				 * DROP COLUMN action even though we know we're gonna delete
-				 * the table later.
-				 *
-				 * What we can do, though, is mark this as a subobject so that
-				 * we don't report it separately, which is confusing because
-				 * it's unpredictable whether it happens or not.  But do so
-				 * only if flags != 0 (flags == 0 is a read-only probe).
-				 *
-				 * Because there could be other subobjects of this object in
-				 * the array, this case means we always have to loop through
-				 * the whole array; we cannot exit early on a match.
-				 */
-				ObjectAddressExtra *thisextra = addrs->extras + i;
-
-				if (flags)
-					thisextra->flags |= (flags | DEPFLAG_SUBOBJECT);
-			}
+			thisextra->flags |= flags;
+			result = true;
+		}
+		else if (thisobj->objectSubId == 0)
+		{
+			/*
+			 * We get here if we find a need to delete a column after having
+			 * already decided to drop its whole table.  Obviously we no
+			 * longer need to drop the subobject, so report that we found the
+			 * subobject in the array.  But don't plaster its flags on the
+			 * whole object.
+			 */
+			result = true;
+		}
+		else if (object->objectSubId == 0)
+		{
+			/*
+			 * We get here if we find a need to delete a whole table after
+			 * having already decided to drop one of its columns.  We can't
+			 * report that the whole object is in the array, but we should
+			 * mark the subobject with the whole object's flags.
+			 *
+			 * It might seem attractive to physically delete the column's
+			 * array entry, or at least mark it as no longer needing separate
+			 * deletion.  But that could lead to, e.g., dropping the column's
+			 * datatype before we drop the table, which does not seem like a
+			 * good idea.  This is a very rare situation in practice, so we
+			 * just take the hit of doing a separate DROP COLUMN action even
+			 * though we know we're gonna delete the table later.
+			 *
+			 * What we can do, though, is mark this as a subobject so that we
+			 * don't report it separately, which is confusing because it's
+			 * unpredictable whether it happens or not.  But do so only if
+			 * flags != 0 (flags == 0 is a read-only probe).
+			 *
+			 * Because there could be other subobjects of this object in the
+			 * array, this case means we always have to go through all items
+			 * of the object; we cannot exit early on a match.
+			 */
+			if (flags)
+				thisextra->flags |= (flags | DEPFLAG_SUBOBJECT);
 		}
 	}
 
