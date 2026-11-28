@@ -396,4 +396,25 @@ extern Size hash_estimate_size(int64 num_entries, Size entrysize);
 extern void AtEOXact_HashTables(bool isCommit);
 extern void AtEOSubXact_HashTables(bool isCommit, int nestDepth);
 
+/* Is there an entry with this key in the hash table? */
+static inline bool
+hash_contains(HTAB *hashp, const void *key)
+{
+	return hash_search(hashp, key, HASH_FIND, NULL) != NULL;
+}
+
+/*
+ * Add the key to a hash table that is used as a set, i.e. one created with
+ * hashset_make() where the whole entry is the key.  Returns false if it was
+ * already in there.
+ */
+static inline bool
+hashset_insert(HTAB *set, const void *key)
+{
+	bool		found;
+
+	hash_search(set, key, HASH_ENTER, &found);
+	return !found;
+}
+
 #endif							/* HSEARCH_H */
