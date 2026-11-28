@@ -180,6 +180,7 @@ extern List *GetIncludedPublicationRelations(Oid pubid,
 											 PublicationPartOpt pub_partopt);
 extern List *GetExcludedPublicationTables(Oid pubid,
 										  PublicationPartOpt pub_partopt);
+extern List *PublicationRelidsConcatUnique(List *relids, List *more);
 extern List *GetAllTablesPublications(void);
 extern List *GetAllPublicationRelations(Oid pubid, char relkind, bool pubviaroot);
 extern List *GetPublicationSchemas(Oid pubid);

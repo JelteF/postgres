@@ -41,6 +41,7 @@
 #include "storage/lmgr.h"
 #include "utils/acl.h"
 #include "utils/builtins.h"
+#include "utils/hsearch.h"
 #include "utils/inval.h"
 #include "utils/lsyscache.h"
 #include "utils/rel.h"
@@ -529,7 +530,7 @@ InvalidatePubRelSyncCache(Oid pubid, bool puballtables)
 		schemarelids = GetAllSchemaPublicationRelations(pubid,
 														PUBLICATION_PART_ALL);
 
-		relids = list_concat_unique_oid(relids, schemarelids);
+		relids = PublicationRelidsConcatUnique(relids, schemarelids);
 
 		/* Invalidate the relsyncache */
 		foreach_oid(relid, relids)
@@ -1193,7 +1194,7 @@ AlterPublicationOptions(ParseState *pstate, AlterPublicationStmt *stmt,
 
 		schemarelids = GetAllSchemaPublicationRelations(pubform->oid,
 														PUBLICATION_PART_ALL);
-		relids = list_concat_unique_oid(relids, schemarelids);
+		relids = PublicationRelidsConcatUnique(relids, schemarelids);
 
 		InvalidatePublicationRels(relids);
 	}
@@ -1225,6 +1226,16 @@ InvalidatePublicationRels(List *relids)
 	else
 		CacheInvalidateRelcacheAll();
 }
+
+/*
+ * A relation in the new table list of ALTER PUBLICATION ... SET, to find it by
+ * OID.
+ */
+typedef struct NewPubRel
+{
+	Oid			relid;			/* hash key */
+	PublicationRelInfo *pubrel;
+} NewPubRel;
 
 /*
  * Add or remove table to/from publication.
@@ -1266,6 +1277,7 @@ AlterPublicationTables(AlterPublicationStmt *stmt, HeapTuple tup,
 		List	   *oldrelids = NIL;
 		List	   *delrels = NIL;
 		ListCell   *oldlc;
+		HTAB	   *newrels;
 
 		if (stmt->for_all_tables || stmt->for_all_sequences)
 		{
@@ -1295,6 +1307,18 @@ AlterPublicationTables(AlterPublicationStmt *stmt, HeapTuple tup,
 									   pubform->pubviaroot);
 		}
 
+		/* OpenTableList() made sure that each relation is in rels only once */
+		newrels = hash_make(NewPubRel, relid, "new publication tables",
+							list_length(rels) + 1);
+		foreach_ptr(PublicationRelInfo, newpubrel, rels)
+		{
+			Oid			newrelid = RelationGetRelid(newpubrel->relation);
+			NewPubRel  *newrel;
+
+			newrel = hash_search(newrels, &newrelid, HASH_ENTER, NULL);
+			newrel->pubrel = newpubrel;
+		}
+
 		/*
 		 * To recreate the relation list for the publication, look for
 		 * existing relations that do not need to be dropped.
@@ -1302,7 +1326,7 @@ AlterPublicationTables(AlterPublicationStmt *stmt, HeapTuple tup,
 		foreach(oldlc, oldrelids)
 		{
 			Oid			oldrelid = lfirst_oid(oldlc);
-			ListCell   *newlc;
+			NewPubRel  *newrel;
 			PublicationRelInfo *oldrel;
 			bool		found = false;
 			HeapTuple	rftuple;
@@ -1342,14 +1366,17 @@ AlterPublicationTables(AlterPublicationStmt *stmt, HeapTuple tup,
 				ReleaseSysCache(rftuple);
 			}
 
-			foreach(newlc, rels)
+			/*
+			 * Check if the existing relation is also in the new set of
+			 * relations. Additionally, if the relation has an associated
+			 * WHERE clause, check the WHERE expressions also match. Same for
+			 * the column list. Drop the rest.
+			 */
+			newrel = hash_search(newrels, &oldrelid, HASH_FIND, NULL);
+			if (newrel != NULL)
 			{
-				PublicationRelInfo *newpubrel;
-				Oid			newrelid;
-				Bitmapset  *newcolumns = NULL;
-
-				newpubrel = (PublicationRelInfo *) lfirst(newlc);
-				newrelid = RelationGetRelid(newpubrel->relation);
+				PublicationRelInfo *newpubrel = newrel->pubrel;
+				Bitmapset  *newcolumns;
 
 				/*
 				 * Validate the column list.  If the column list or WHERE
@@ -1360,22 +1387,8 @@ AlterPublicationTables(AlterPublicationStmt *stmt, HeapTuple tup,
 				newcolumns = pub_collist_validate(newpubrel->relation,
 												  newpubrel->columns);
 
-				/*
-				 * Check if any of the new set of relations matches with the
-				 * existing relations in the publication. Additionally, if the
-				 * relation has an associated WHERE clause, check the WHERE
-				 * expressions also match. Same for the column list. Drop the
-				 * rest.
-				 */
-				if (newrelid == oldrelid)
-				{
-					if (equal(oldrelwhereclause, newpubrel->whereClause) &&
-						bms_equal(oldcolumns, newcolumns))
-					{
-						found = true;
-						break;
-					}
-				}
+				found = equal(oldrelwhereclause, newpubrel->whereClause) &&
+					bms_equal(oldcolumns, newcolumns);
 			}
 
 			/*

@@ -1823,6 +1823,7 @@ NestLoopState
 NestPath
 NewColumnValue
 NewConstraint
+NewPubRel
 NextSampleBlock_function
 NextSampleTuple_function
 NextValueExpr

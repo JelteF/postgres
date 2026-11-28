@@ -37,6 +37,7 @@
 #include "utils/builtins.h"
 #include "utils/catcache.h"
 #include "utils/fmgroids.h"
+#include "utils/hsearch.h"
 #include "utils/lsyscache.h"
 #include "utils/rel.h"
 #include "utils/syscache.h"
@@ -1098,6 +1099,7 @@ GetAllPublicationRelations(Oid pubid, char relkind, bool pubviaroot)
 	HeapTuple	tuple;
 	List	   *result = NIL;
 	List	   *exceptlist = NIL;
+	HTAB	   *except;
 
 	Assert(!(relkind == RELKIND_SEQUENCE && pubviaroot));
 
@@ -1106,6 +1108,9 @@ GetAllPublicationRelations(Oid pubid, char relkind, bool pubviaroot)
 		exceptlist = GetExcludedPublicationTables(pubid, pubviaroot ?
 												  PUBLICATION_PART_ROOT :
 												  PUBLICATION_PART_LEAF);
+	except = hashset_make(Oid, "except rels", 32);
+	foreach_oid(relid, exceptlist)
+		hashset_insert(except, &relid);
 
 	classRel = table_open(RelationRelationId, AccessShareLock);
 
@@ -1123,7 +1128,7 @@ GetAllPublicationRelations(Oid pubid, char relkind, bool pubviaroot)
 
 		if (is_publishable_class(relid, relForm) &&
 			!(relForm->relispartition && pubviaroot) &&
-			!list_member_oid(exceptlist, relid))
+			!hash_contains(except, &relid))
 			result = lappend_oid(result, relid);
 	}
 
@@ -1145,7 +1150,7 @@ GetAllPublicationRelations(Oid pubid, char relkind, bool pubviaroot)
 
 			if (is_publishable_class(relid, relForm) &&
 				!relForm->relispartition &&
-				!list_member_oid(exceptlist, relid))
+				!hash_contains(except, &relid))
 				result = lappend_oid(result, relid);
 		}
 
@@ -1269,13 +1274,34 @@ GetSchemaPublicationRelations(Oid schemaid, PublicationPartOpt pub_partopt)
 			partitionrels = GetPubPartitionOptionRelations(partitionrels,
 														   pub_partopt,
 														   relForm->oid);
-			result = list_concat_unique_oid(result, partitionrels);
+			result = PublicationRelidsConcatUnique(result, partitionrels);
 		}
 	}
 
 	table_endscan(scan);
 	table_close(classRel, AccessShareLock);
 	return result;
+}
+
+/*
+ * list_concat_unique_oid() with a hash table for the membership checks,
+ * because a publication can contain many relations.
+ */
+List *
+PublicationRelidsConcatUnique(List *relids, List *more)
+{
+	HTAB	   *seen = hashset_make(Oid, "publication rels", 32);
+
+	foreach_oid(relid, relids)
+		hashset_insert(seen, &relid);
+	foreach_oid(relid, more)
+	{
+		if (hashset_insert(seen, &relid))
+			relids = lappend_oid(relids, relid);
+	}
+	hash_destroy(seen);
+
+	return relids;
 }
 
 /*
@@ -1555,7 +1581,8 @@ pg_get_publication_tables(FunctionCallInfo fcinfo, ArrayType *pubnames,
 																	pub_elem->pubviaroot ?
 																	PUBLICATION_PART_ROOT :
 																	PUBLICATION_PART_LEAF);
-					pub_elem_tables = list_concat_unique_oid(relids, schemarelids);
+					pub_elem_tables = PublicationRelidsConcatUnique(relids,
+																	schemarelids);
 				}
 			}
 
