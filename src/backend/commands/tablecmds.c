@@ -1907,6 +1907,7 @@ ExecuteTruncate(TruncateStmt *stmt)
 	List	   *rels = NIL;
 	List	   *relids = NIL;
 	List	   *relids_logged = NIL;
+	HTAB	   *relids_seen = hashset_make(Oid, "truncated relids", 32);
 	ListCell   *cell;
 
 	/*
@@ -1925,7 +1926,7 @@ ExecuteTruncate(TruncateStmt *stmt)
 										   NULL);
 
 		/* don't throw error for "TRUNCATE foo, foo" */
-		if (list_member_oid(relids, myrelid))
+		if (!hashset_insert(relids_seen, &myrelid))
 			continue;
 
 		/* open the relation, we already hold a lock on it */
@@ -1955,7 +1956,7 @@ ExecuteTruncate(TruncateStmt *stmt)
 			{
 				Oid			childrelid = lfirst_oid(child);
 
-				if (list_member_oid(relids, childrelid))
+				if (!hashset_insert(relids_seen, &childrelid))
 					continue;
 
 				/* find_all_inheritors already got lock */
