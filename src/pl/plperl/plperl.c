@@ -532,6 +532,7 @@ select_perl_context(bool trusted)
 	{
 		interp_desc->query_hash = hash_make(plperl_query_entry, query_name,
 											"PL/Perl queries", 32,
+											.keytype = HASH_STRINGS,
 											.mcxt = TopMemoryContext);
 	}
 

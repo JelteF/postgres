@@ -2692,6 +2692,7 @@ createConnHash(void)
 {
 	return hash_make(remoteConnHashEnt, name,
 					 "Remote Con hash", NUMCONN,
+					 .keytype = HASH_STRINGS,
 					 .mcxt = TopMemoryContext);
 }
 

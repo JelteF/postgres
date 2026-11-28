@@ -3913,7 +3913,8 @@ set_rtable_names(deparse_namespace *dpns, List *parent_namespaces,
 	 */
 	names_hash = hash_make(NameHashEntry, name,
 						   "set_rtable_names names",
-						   list_length(dpns->rtable));
+						   list_length(dpns->rtable),
+						   .keytype = HASH_STRINGS);
 
 	/* Preload the hash table with names appearing in parent_namespaces */
 	foreach(lc, parent_namespaces)

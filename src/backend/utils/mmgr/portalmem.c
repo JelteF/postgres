@@ -117,6 +117,7 @@ EnablePortalManager(void)
 	 */
 	PortalHashTable = hash_make(PortalHashEnt, portalname,
 								"Portal hash", PORTALS_PER_USER,
+								.keytype = HASH_STRINGS,
 								.mcxt = TopMemoryContext);
 }
 

@@ -66,8 +66,9 @@ ShmemRequestHashWithOpts(const ShmemHashOpts *options)
 		Assert(options->hash_flags == 0);
 
 		hash_opts_init(&options_copy->hash_info, &options_copy->hash_flags,
+					   options->name,
 					   options->keysize, options->entrysize,
-					   options->string_key, &hash_opts);
+					   options->key_kind, &hash_opts);
 	}
 	else
 	{
@@ -80,7 +81,7 @@ ShmemRequestHashWithOpts(const ShmemHashOpts *options)
 		Assert(options->match == NULL);
 		Assert(options->keycopy == NULL);
 		Assert(options->num_partitions == 0);
-		Assert(!options->force_blobs);
+		Assert(options->keytype == 0);
 	}
 
 	/* Set options for the fixed-size area holding the hash table */

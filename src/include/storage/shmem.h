@@ -107,7 +107,7 @@ typedef struct ShmemHashOpts
 	 */
 	Size		keysize;
 	Size		entrysize;
-	bool		string_key;
+	HashKeyKind key_kind;
 
 	/*
 	 * Options for ShmemRequestHashMake(): the hash_make() options that work
@@ -190,9 +190,9 @@ extern bool ShmemAddrIsValid(const void *addr);
  * ShmemRequestHashMake() is the preferred way to request a hash table.  It is
  * to ShmemRequestHash() what hash_make() is to hash_create(): it takes the
  * entry type and the name of the key member as its first two arguments, and
- * uses those to derive the key and entry sizes and to automatically choose
- * HASH_STRINGS vs HASH_BLOBS based on the key type (char arrays and NameData
- * are treated as strings).
+ * uses those to derive the key and entry sizes and to choose HASH_STRINGS vs
+ * HASH_BLOBS based on the key type.  Like for hash_make(), a char array key
+ * requires an explicit .keytype.
  *
  * Example:
  *   ShmemRequestHashMake(MyEntry, key,
@@ -220,7 +220,7 @@ extern bool ShmemAddrIsValid(const void *addr);
 	 ShmemRequestHashWithOpts(&(ShmemHashOpts){ \
 		 .keysize = sizeof(((entrytype *)0)->keymember), \
 		 .entrysize = sizeof(entrytype), \
-		 .string_key = HASH_KEY_AS_STRING(entrytype, keymember), \
+		 .key_kind = HASH_KEY_KIND(entrytype, keymember), \
 		 __VA_ARGS__ \
 	 }))
 

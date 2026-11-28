@@ -674,6 +674,7 @@ find_rendezvous_variable(const char *varName)
 	{
 		rendezvousHash = hash_make(rendezvousHashEntry, varName,
 								   "Rendezvous variable hash", 16,
+								   .keytype = HASH_STRINGS,
 								   .mcxt = TopMemoryContext);
 	}
 

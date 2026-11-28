@@ -384,6 +384,7 @@ StorePreparedStatement(const char *stmt_name,
 	if (!prepared_queries)
 		prepared_queries = hash_make(PreparedStatement, stmt_name,
 									 "Prepared Queries", 32,
+									 .keytype = HASH_STRINGS,
 									 .mcxt = TopMemoryContext);
 
 	/* Add entry to hash table */

@@ -758,6 +758,7 @@ initLocalChannelTable(void)
 	localChannelTable =
 		hash_make(ChannelName, channel, "Local Listen Channels",
 				  64,
+				  .keytype = HASH_STRINGS,
 				  .mcxt = TopMemoryContext);
 }
 
@@ -776,6 +777,7 @@ initPendingListenActions(void)
 	pendingListenActions =
 		hash_make(PendingListenEntry, channel, "Pending Listen Actions",
 				  list_length(pendingActions->actions),
+				  .keytype = HASH_STRINGS,
 				  .mcxt = CurTransactionContext);
 }
 
@@ -3158,6 +3160,7 @@ AddEventToPendingNotifies(Notification *n)
 		pendingNotifies->uniqueChannelHash =
 			hash_make(ChannelName, channel, "Pending Notify Channel Names",
 					  64L,
+					  .keytype = HASH_STRINGS,
 					  .mcxt = CurTransactionContext);
 
 		/* Insert all the already-existing events */

@@ -75,13 +75,13 @@ test_cplusplus_add(PG_FUNCTION_ARGS)
 
 		HTAB	   *htab;
 
-		StaticAssertStmt(!HASH_KEY_AS_STRING(OidEntry, oid),
+		StaticAssertStmt(HASH_KEY_KIND(OidEntry, oid) == HASH_KEY_KIND_BINARY,
 						 "Oid key should use HASH_BLOBS");
-		StaticAssertStmt(!HASH_TYPE_AS_STRING(Oid),
+		StaticAssertStmt(HASH_TYPE_KEY_KIND(Oid) == HASH_KEY_KIND_BINARY,
 						 "Oid hashset should use HASH_BLOBS");
-		StaticAssertStmt(HASH_KEY_AS_STRING(NameEntry, name),
-						 "char[] key should use HASH_STRINGS");
-		StaticAssertStmt(HASH_TYPE_AS_STRING(NameData),
+		StaticAssertStmt(HASH_KEY_KIND(NameEntry, name) == HASH_KEY_KIND_CHAR_ARRAY,
+						 "char[] key should require a keytype");
+		StaticAssertStmt(HASH_TYPE_KEY_KIND(NameData) == HASH_KEY_KIND_NAME,
 						 "NameData should use HASH_STRINGS");
 
 		htab = hash_make(OidEntry, oid, "C++ oid hash", 8);
@@ -91,7 +91,8 @@ test_cplusplus_add(PG_FUNCTION_ARGS)
 		}
 		hash_destroy(htab);
 
-		htab = hash_make(NameEntry, name, "C++ name hash", 8);
+		htab = hash_make(NameEntry, name, "C++ name hash", 8,
+						 .keytype = HASH_STRINGS);
 		hash_destroy(htab);
 
 		htab = hash_make(OidEntry, oid, "C++ cxt hash", 8,

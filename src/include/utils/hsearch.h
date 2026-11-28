@@ -54,7 +54,8 @@ typedef void *(*HashAllocFunc) (Size request, void *alloc_arg);
  * match			custom comparison function (NULL for default)
  * keycopy			custom key copy function (NULL for default)
  * num_partitions	partition count (0 for none)
- * force_blobs		if true, use HASH_BLOBS even for string types
+ * keytype			HASH_STRINGS or HASH_BLOBS; required if the key is a char
+ *					array, otherwise derived from the key type
  *
  * HASH_COMMON_OPTS_COPY(src) expands to the designated initializers that copy
  * these fields from *src.  It must be kept in sync with the field list.
@@ -64,14 +65,14 @@ typedef void *(*HashAllocFunc) (Size request, void *alloc_arg);
 	HashCompareFunc match; \
 	HashCopyFunc keycopy; \
 	int64		num_partitions; \
-	bool		force_blobs
+	int			keytype
 
 #define HASH_COMMON_OPTS_COPY(src) \
 	.hash = (src)->hash, \
 	.match = (src)->match, \
 	.keycopy = (src)->keycopy, \
 	.num_partitions = (src)->num_partitions, \
-	.force_blobs = (src)->force_blobs
+	.keytype = (src)->keytype
 
 /*
  * Hash options for the hash_make() macros.
@@ -89,37 +90,53 @@ typedef struct HASHOPTS
 } HASHOPTS;
 
 /*
- * Helpers to detect if a type should be hashed as a string.
+ * What the type of a hash key tells us about how to hash and compare it.
  *
- * String types include: char arrays and NameData.
- * Everything else is treated as a binary blob (HASH_BLOBS).
+ * A NameData is always a string and a type that is not made of chars is
+ * always binary, so for those the hash_make() macros choose HASH_STRINGS or
+ * HASH_BLOBS themselves.  A char array can hold either a null-terminated
+ * string or binary data, so for that the caller has to say which one it is.
+ */
+typedef enum HashKeyKind
+{
+	HASH_KEY_KIND_BINARY,		/* anything but the below, uses HASH_BLOBS */
+	HASH_KEY_KIND_NAME,			/* NameData, uses HASH_STRINGS */
+	HASH_KEY_KIND_CHAR_ARRAY,	/* char[N], needs an explicit keytype */
+} HashKeyKind;
+
+/*
+ * Helpers to determine the HashKeyKind of a key type.
  *
- * HASH_PTR_AS_STRING(ptr, size) checks whether the key pointer points to a
+ * HASH_PTR_KEY_KIND(ptr, size) checks whether the key pointer points to a
  * char array of the given size or to a NameData.  The C version uses _Generic,
  * which applies lvalue conversion (so a "char[size]" member decays to
  * "char (*)[size]" here), and the C++ version reproduces that behavior with
  * std::is_same over std::decay.
  *
- * HASH_TYPE_AS_STRING(type) does the same for a bare type by forming a null
+ * HASH_TYPE_KEY_KIND(type) does the same for a bare type by forming a null
  * pointer to it.  In C that is "(type *) NULL", but that spelling fails in C++
  * for types containing brackets (e.g. char[64]), so C++ uses std::add_pointer_t
  * instead.
  */
 #ifdef __cplusplus
-#define HASH_PTR_AS_STRING(ptr, size) \
-	(std::is_same<typename std::decay<decltype(ptr)>::type, char (*)[size]>::value || \
-	 std::is_same<typename std::decay<decltype(ptr)>::type, NameData *>::value)
-#define HASH_TYPE_AS_STRING(type) \
-	HASH_PTR_AS_STRING(static_cast<std::add_pointer_t<type>>(nullptr), sizeof(type))
+#define HASH_PTR_KEY_KIND(ptr, size) \
+	(std::is_same<typename std::decay<decltype(ptr)>::type, char (*)[size]>::value ? HASH_KEY_KIND_CHAR_ARRAY : \
+	 std::is_same<typename std::decay<decltype(ptr)>::type, NameData *>::value ? HASH_KEY_KIND_NAME : \
+	 HASH_KEY_KIND_BINARY)
+#define HASH_TYPE_KEY_KIND(type) \
+	HASH_PTR_KEY_KIND(static_cast<std::add_pointer_t<type>>(nullptr), sizeof(type))
 #else
-#define HASH_PTR_AS_STRING(ptr, size) \
-	_Generic((ptr), char (*)[size]: 1, NameData *: 1, default: 0)
-#define HASH_TYPE_AS_STRING(type) \
-	HASH_PTR_AS_STRING((type *) NULL, sizeof(type))
+#define HASH_PTR_KEY_KIND(ptr, size) \
+	_Generic((ptr), \
+			 char (*)[size]: HASH_KEY_KIND_CHAR_ARRAY, \
+			 NameData *: HASH_KEY_KIND_NAME, \
+			 default: HASH_KEY_KIND_BINARY)
+#define HASH_TYPE_KEY_KIND(type) \
+	HASH_PTR_KEY_KIND((type *) NULL, sizeof(type))
 #endif
-#define HASH_KEY_AS_STRING(entrytype, keymember) \
-	HASH_PTR_AS_STRING(&((entrytype *)0)->keymember, \
-					   sizeof(((entrytype *)0)->keymember))
+#define HASH_KEY_KIND(entrytype, keymember) \
+	HASH_PTR_KEY_KIND(&((entrytype *)0)->keymember, \
+					  sizeof(((entrytype *)0)->keymember))
 
 /*
  * Spelling of a HASHOPTS compound literal for the hash_make macros.
@@ -141,8 +158,9 @@ typedef struct HASHOPTS
  * This is the simplest way to create a hash table. It:
  * - Derives keysize from the keymember's actual type
  * - Derives entrysize from the entrytype
- * - Automatically chooses HASH_STRINGS or HASH_BLOBS based on key type
- *   (char arrays and NameData are treated as strings)
+ * - Chooses HASH_STRINGS or HASH_BLOBS based on the key type, if the type
+ *   leaves no choice (NameData is a string, anything that is not made of
+ *   chars is binary)
  * - Uses CurrentMemoryContext by default
  * - Validates that keymember is at offset 0
  *
@@ -150,14 +168,18 @@ typedef struct HASHOPTS
  * trailing varargs, which initialize a HASHOPTS struct.  See HASHOPTS for
  * available fields.
  *
- * NOTE: If you use char[N] to store binary data that might contain null bytes
- * and/or is not null terminated, the automatic detection will incorrectly
- * treat it as a string and use string comparison.  In such cases, pass
- * .force_blobs = true to override the automatic detection.
+ * NOTE: A char[N] key can hold a null-terminated string, or binary data that
+ * might contain null bytes.  The type does not tell which, so for such a key
+ * you have to pass .keytype = HASH_STRINGS or .keytype = HASH_BLOBS, unless
+ * you pass a custom hash function.  Creating the hash table fails otherwise.
  *
  * Usage:
  *   typedef struct { Oid oid; char *data; } MyEntry;
  *   HTAB *h = hash_make(MyEntry, oid, "my table", 64);
+ *
+ *   typedef struct { char name[NAMEDATALEN]; char *data; } MyNamedEntry;
+ *   HTAB *h = hash_make(MyNamedEntry, name, "my table", 64,
+ *                       .keytype = HASH_STRINGS);
  *
  *   HTAB *h = hash_make(MyEntry, oid, "my table", 64,
  *                       .mcxt = TopMemoryContext,
@@ -173,7 +195,7 @@ typedef struct HASHOPTS
 	 hash_make_impl((tabname), (nelem), \
 					sizeof(((entrytype *)0)->keymember), \
 					sizeof(entrytype), \
-					HASH_KEY_AS_STRING(entrytype, keymember), \
+					HASH_KEY_KIND(entrytype, keymember), \
 					HASH_MAKE_OPTS(__VA_ARGS__)))
 
 /*
@@ -184,18 +206,16 @@ typedef struct HASHOPTS
  */
 #define hashset_make(entrytype, tabname, nelem, ...) \
 	hash_make_impl((tabname), (nelem), sizeof(entrytype), sizeof(entrytype), \
-				   HASH_TYPE_AS_STRING(entrytype), \
+				   HASH_TYPE_KEY_KIND(entrytype), \
 				   HASH_MAKE_OPTS(__VA_ARGS__))
 
 /*
  * Implementation function for hash_make/hashset_make macros.  Not meant to
  * be called directly.
- *
- * If string_key is true, the key is treated as a null-terminated string.
  */
 extern HTAB *hash_make_impl(const char *tabname, int64 nelem,
 							Size keysize, Size entrysize,
-							bool string_key,
+							HashKeyKind key_kind,
 							HASHOPTS opts);
 
 /*
@@ -353,8 +373,8 @@ foreach_hash_start(HTAB *hashp)
  */
 extern HTAB *hash_create(const char *tabname, int64 nelem,
 						 const HASHCTL *info, int flags);
-extern void hash_opts_init(HASHCTL *ctl, int *flags,
-						   Size keysize, Size entrysize, bool string_key,
+extern void hash_opts_init(HASHCTL *ctl, int *flags, const char *tabname,
+						   Size keysize, Size entrysize, HashKeyKind key_kind,
 						   const HASHOPTS *opts);
 extern void hash_destroy(HTAB *hashp);
 extern void hash_stats(const char *caller, HTAB *hashp);

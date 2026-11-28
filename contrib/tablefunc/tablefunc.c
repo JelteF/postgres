@@ -717,6 +717,7 @@ load_categories_hash(char *cats_sql, MemoryContext per_query_ctx)
 	 */
 	crosstab_hash = hash_make(crosstab_HashEnt, internal_catname,
 							  "crosstab hash", INIT_CATS,
+							  .keytype = HASH_STRINGS,
 							  .mcxt = per_query_ctx);
 
 	/* Connect to SPI manager */

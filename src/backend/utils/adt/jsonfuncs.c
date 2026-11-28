@@ -3842,7 +3842,8 @@ get_json_object_as_hash(const char *json, int len, const char *funcname,
 	JsonSemAction *sem;
 
 	tab = hash_make(JsonHashEntry, fname,
-					"json object hashtable", 100);
+					"json object hashtable", 100,
+					.keytype = HASH_STRINGS);
 
 	state = palloc0_object(JHashState);
 	sem = palloc0_object(JsonSemAction);
@@ -4250,7 +4251,8 @@ populate_recordset_object_start(void *state)
 
 	/* Object at level 1: set up a new hash table for this object */
 	_state->json_hash = hash_make(JsonHashEntry, fname,
-								  "json object hashtable", 100);
+								  "json object hashtable", 100,
+								  .keytype = HASH_STRINGS);
 
 	return JSON_SUCCESS;
 }

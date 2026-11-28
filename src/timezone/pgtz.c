@@ -204,6 +204,7 @@ init_timezone_hashtable(void)
 {
 	timezone_cache = hash_make(pg_tz_cache, tznameupper,
 							   "Timezones", 4,
+							   .keytype = HASH_STRINGS,
 							   .mcxt = TopMemoryContext);
 	if (!timezone_cache)
 		return false;

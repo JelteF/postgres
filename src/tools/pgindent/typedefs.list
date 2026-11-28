@@ -1225,6 +1225,7 @@ HashJoinState
 HashJoinTable
 HashJoinTableData
 HashJoinTuple
+HashKeyKind
 HashMemoryChunk
 HashMetaPage
 HashMetaPageData

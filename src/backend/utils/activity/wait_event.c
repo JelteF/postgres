@@ -112,6 +112,7 @@ WaitEventCustomShmemRequest(void *arg)
 						 .nelems = WAIT_EVENT_CUSTOM_HASH_SIZE);
 	ShmemRequestHashMake(WaitEventCustomEntryByName, wait_event_name,
 						 .name = "WaitEventCustom hash by name",
+						 .keytype = HASH_STRINGS,
 						 .ptr = &WaitEventCustomHashByName,
 						 .nelems = WAIT_EVENT_CUSTOM_HASH_SIZE);
 }

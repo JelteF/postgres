@@ -48,6 +48,7 @@ RegisterExtensibleNodeEntry(HTAB **p_htable, const char *htable_label,
 	{
 		*p_htable = hash_make(ExtensibleNodeEntry, extnodename,
 							  htable_label, 100,
+							  .keytype = HASH_STRINGS,
 							  .mcxt = TopMemoryContext);
 	}
 

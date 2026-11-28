@@ -134,6 +134,7 @@ injection_point_cache_add(const char *name,
 		InjectionPointCache = hash_make(InjectionPointCacheEntry, name,
 										"InjectionPoint cache hash",
 										MAX_INJECTION_POINTS,
+										.keytype = HASH_STRINGS,
 										.mcxt = TopMemoryContext);
 	}
 
