@@ -1897,6 +1897,7 @@ OpFamilyMember
 OpFamilyOpFuncGroup
 OpIndexInterpretation
 OpclassInfo
+OpenedTable
 Operator
 OperatorElement
 OpfamilyInfo

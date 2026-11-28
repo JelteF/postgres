@@ -1848,6 +1848,16 @@ RemovePublicationSchemaById(Oid psoid)
 }
 
 /*
+ * A relation that OpenTableList() has already opened, to detect duplicates.
+ */
+typedef struct OpenedTable
+{
+	Oid			relid;
+	bool		has_rf;			/* opened with a row filter? */
+	bool		has_collist;	/* opened with a column list? */
+} OpenedTable;
+
+/*
  * Open relations specified by a PublicationTable list.
  * The returned tables are locked in ShareUpdateExclusiveLock mode in order to
  * add them to a publication.
@@ -1855,11 +1865,12 @@ RemovePublicationSchemaById(Oid psoid)
 static List *
 OpenTableList(List *tables)
 {
-	List	   *relids = NIL;
 	List	   *rels = NIL;
 	ListCell   *lc;
-	List	   *relids_with_rf = NIL;
-	List	   *relids_with_collist = NIL;
+	HTAB	   *opened;
+
+	opened = hash_make(OpenedTable, relid, "publication tables",
+					   list_length(tables) + 1);
 
 	/*
 	 * Open, share-lock, and check all the explicitly-specified relations
@@ -1871,6 +1882,8 @@ OpenTableList(List *tables)
 		Relation	rel;
 		Oid			myrelid;
 		PublicationRelInfo *pub_rel;
+		OpenedTable *entry;
+		bool		found;
 
 		/* Allow query cancel in case this takes a long time */
 		CHECK_FOR_INTERRUPTS();
@@ -1878,24 +1891,19 @@ OpenTableList(List *tables)
 		rel = table_openrv(t->relation, ShareUpdateExclusiveLock);
 		myrelid = RelationGetRelid(rel);
 
-		/*
-		 * Filter out duplicates if user specifies "foo, foo".
-		 *
-		 * Note that this algorithm is known to not be very efficient (O(N^2))
-		 * but given that it only works on list of tables given to us by user
-		 * it's deemed acceptable.
-		 */
-		if (list_member_oid(relids, myrelid))
+		/* Filter out duplicates if user specifies "foo, foo". */
+		entry = hash_search(opened, &myrelid, HASH_ENTER, &found);
+		if (found)
 		{
 			/* Disallow duplicate tables if there are any with row filters. */
-			if (t->whereClause || list_member_oid(relids_with_rf, myrelid))
+			if (t->whereClause || entry->has_rf)
 				ereport(ERROR,
 						(errcode(ERRCODE_DUPLICATE_OBJECT),
 						 errmsg("conflicting or redundant WHERE clauses for table \"%s\"",
 								RelationGetRelationName(rel))));
 
 			/* Disallow duplicate tables if there are any with column lists. */
-			if (t->columns || list_member_oid(relids_with_collist, myrelid))
+			if (t->columns || entry->has_collist)
 				ereport(ERROR,
 						(errcode(ERRCODE_DUPLICATE_OBJECT),
 						 errmsg("conflicting or redundant column lists for table \"%s\"",
@@ -1911,13 +1919,8 @@ OpenTableList(List *tables)
 		pub_rel->columns = t->columns;
 		pub_rel->except = t->except;
 		rels = lappend(rels, pub_rel);
-		relids = lappend_oid(relids, myrelid);
-
-		if (t->whereClause)
-			relids_with_rf = lappend_oid(relids_with_rf, myrelid);
-
-		if (t->columns)
-			relids_with_collist = lappend_oid(relids_with_collist, myrelid);
+		entry->has_rf = t->whereClause != NULL;
+		entry->has_collist = t->columns != NIL;
 
 		/*
 		 * Add children of this rel, if requested, so that they too are added
@@ -1945,7 +1948,8 @@ OpenTableList(List *tables)
 				 * Skip duplicates if user specified both parent and child
 				 * tables.
 				 */
-				if (list_member_oid(relids, childrelid))
+				entry = hash_search(opened, &childrelid, HASH_ENTER, &found);
+				if (found)
 				{
 					/*
 					 * We don't allow to specify row filter for both parent
@@ -1953,7 +1957,7 @@ OpenTableList(List *tables)
 					 * clear which one should be given preference.
 					 */
 					if (childrelid != myrelid &&
-						(t->whereClause || list_member_oid(relids_with_rf, childrelid)))
+						(t->whereClause || entry->has_rf))
 						ereport(ERROR,
 								(errcode(ERRCODE_DUPLICATE_OBJECT),
 								 errmsg("conflicting or redundant WHERE clauses for table \"%s\"",
@@ -1965,7 +1969,7 @@ OpenTableList(List *tables)
 					 * clear which one should be given preference.
 					 */
 					if (childrelid != myrelid &&
-						(t->columns || list_member_oid(relids_with_collist, childrelid)))
+						(t->columns || entry->has_collist))
 						ereport(ERROR,
 								(errcode(ERRCODE_DUPLICATE_OBJECT),
 								 errmsg("conflicting or redundant column lists for table \"%s\"",
@@ -1985,13 +1989,8 @@ OpenTableList(List *tables)
 				pub_rel->columns = t->columns;
 				pub_rel->except = t->except;
 				rels = lappend(rels, pub_rel);
-				relids = lappend_oid(relids, childrelid);
-
-				if (t->whereClause)
-					relids_with_rf = lappend_oid(relids_with_rf, childrelid);
-
-				if (t->columns)
-					relids_with_collist = lappend_oid(relids_with_collist, childrelid);
+				entry->has_rf = t->whereClause != NULL;
+				entry->has_collist = t->columns != NIL;
 			}
 		}
 	}
