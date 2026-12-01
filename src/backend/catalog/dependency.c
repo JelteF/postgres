@@ -83,6 +83,7 @@
 #include "rewrite/rewriteRemove.h"
 #include "storage/lmgr.h"
 #include "utils/fmgroids.h"
+#include "utils/hsearch.h"
 #include "utils/lsyscache.h"
 #include "utils/syscache.h"
 
@@ -96,6 +97,7 @@ typedef struct
 {
 	int			flags;			/* bitmask, see bit definitions below */
 	ObjectAddress dependee;		/* object whose deletion forced this one */
+	int			prev;			/* previous item of the same object, or -1 */
 } ObjectAddressExtra;
 
 /* ObjectAddressExtra flag bits */
@@ -117,7 +119,23 @@ struct ObjectAddresses
 	ObjectAddressExtra *extras; /* => palloc'd array, or NULL if not used */
 	int			numrefs;		/* current number of references */
 	int			maxrefs;		/* current size of palloc'd array(s) */
+	HTAB	   *index;			/* ObjectAddressIndexEntry per object, or NULL */
 };
+
+/*
+ * Dropping many objects at once would be O(N^2) if each of them was searched
+ * for in the array, so an array with extras also has a hash table to find an
+ * object's item.
+ *
+ * Sub-objects are entered under the object they are part of, because a lookup
+ * needs to find those too.  The items of one object are chained together
+ * through ObjectAddressExtra.prev.
+ */
+typedef struct
+{
+	ObjectAddress key;			/* always has objectSubId 0 */
+	int			last;			/* position of the last item of this object */
+} ObjectAddressIndexEntry;
 
 /* typedef ObjectAddresses appears in dependency.h */
 
@@ -1868,11 +1886,32 @@ CheckTypeDependencyInExpr(Node *expr, List *rtable, Oid typeId)
 
 /*
  * CheckTypeDependencyInSingleRelExpr - as above, for a single-rel expression
+ *
+ * One difference is that this also checks the return type of the expression.
+ * That's consistent with recordDependencyOnSingleRelExpr(), which adds a
+ * dependency on the return type.
  */
 bool
 CheckTypeDependencyInSingleRelExpr(Node *expr, Oid relId, Oid typeId)
 {
 	RangeTblEntry rte = {0};
+
+	if (expr == NULL)
+		return false;
+
+	/* Also check the result type, matching recordDependencyOnSingleRelExpr */
+	if (IsA(expr, List))
+	{
+		ListCell   *l;
+
+		foreach(l, (List *) expr)
+		{
+			if (exprType(lfirst(l)) == typeId)
+				return true;
+		}
+	}
+	else if (exprType(expr) == typeId)
+		return true;
 
 	/* We gin up a rather bogus rangetable list to handle Vars */
 	rte.type = T_RangeTblEntry;
@@ -2816,6 +2855,7 @@ new_object_addresses(void)
 	addrs->maxrefs = 32;
 	addrs->refs = palloc_array(ObjectAddress, addrs->maxrefs);
 	addrs->extras = NULL;		/* until/unless needed */
+	addrs->index = NULL;		/* until/unless needed */
 
 	return addrs;
 }
@@ -2869,6 +2909,23 @@ add_exact_object_address(const ObjectAddress *object,
 }
 
 /*
+ * Enter the item at the given position into the index of an ObjectAddresses
+ * array.
+ */
+static void
+object_address_index_add(ObjectAddresses *addrs, int pos)
+{
+	ObjectAddress key = addrs->refs[pos];
+	ObjectAddressIndexEntry *entry;
+	bool		found;
+
+	key.objectSubId = 0;
+	entry = hash_search(addrs->index, &key, HASH_ENTER, &found);
+	addrs->extras[pos].prev = found ? entry->last : -1;
+	entry->last = pos;
+}
+
+/*
  * Add an entry to an ObjectAddresses array.
  *
  * As above, but specify entry exactly and provide some "extra" data too.
@@ -2883,7 +2940,11 @@ add_exact_object_address_extra(const ObjectAddress *object,
 
 	/* allocate extra space if first time */
 	if (!addrs->extras)
+	{
 		addrs->extras = palloc_array(ObjectAddressExtra, addrs->maxrefs);
+		addrs->index = hash_make(ObjectAddressIndexEntry, key,
+								 "ObjectAddresses index", 32);
+	}
 
 	/* enlarge array if needed */
 	if (addrs->numrefs >= addrs->maxrefs)
@@ -2898,6 +2959,8 @@ add_exact_object_address_extra(const ObjectAddress *object,
 	itemextra = addrs->extras + addrs->numrefs;
 	*itemextra = *extra;
 	addrs->numrefs++;
+
+	object_address_index_add(addrs, addrs->numrefs - 1);
 }
 
 /*
@@ -2937,64 +3000,66 @@ object_address_present_add_flags(const ObjectAddress *object,
 								 ObjectAddresses *addrs)
 {
 	bool		result = false;
-	int			i;
+	ObjectAddress key = *object;
+	ObjectAddressIndexEntry *entry;
 
-	for (i = addrs->numrefs - 1; i >= 0; i--)
+	/* without extras there are no items yet, so there's no index either */
+	if (!addrs->index)
+		return false;
+
+	key.objectSubId = 0;
+	entry = hash_search(addrs->index, &key, HASH_FIND, NULL);
+	if (entry == NULL)
+		return false;
+
+	for (int i = entry->last; i >= 0; i = addrs->extras[i].prev)
 	{
 		ObjectAddress *thisobj = addrs->refs + i;
+		ObjectAddressExtra *thisextra = addrs->extras + i;
 
-		if (object->classId == thisobj->classId &&
-			object->objectId == thisobj->objectId)
+		if (object->objectSubId == thisobj->objectSubId)
 		{
-			if (object->objectSubId == thisobj->objectSubId)
-			{
-				ObjectAddressExtra *thisextra = addrs->extras + i;
-
-				thisextra->flags |= flags;
-				result = true;
-			}
-			else if (thisobj->objectSubId == 0)
-			{
-				/*
-				 * We get here if we find a need to delete a column after
-				 * having already decided to drop its whole table.  Obviously
-				 * we no longer need to drop the subobject, so report that we
-				 * found the subobject in the array.  But don't plaster its
-				 * flags on the whole object.
-				 */
-				result = true;
-			}
-			else if (object->objectSubId == 0)
-			{
-				/*
-				 * We get here if we find a need to delete a whole table after
-				 * having already decided to drop one of its columns.  We
-				 * can't report that the whole object is in the array, but we
-				 * should mark the subobject with the whole object's flags.
-				 *
-				 * It might seem attractive to physically delete the column's
-				 * array entry, or at least mark it as no longer needing
-				 * separate deletion.  But that could lead to, e.g., dropping
-				 * the column's datatype before we drop the table, which does
-				 * not seem like a good idea.  This is a very rare situation
-				 * in practice, so we just take the hit of doing a separate
-				 * DROP COLUMN action even though we know we're gonna delete
-				 * the table later.
-				 *
-				 * What we can do, though, is mark this as a subobject so that
-				 * we don't report it separately, which is confusing because
-				 * it's unpredictable whether it happens or not.  But do so
-				 * only if flags != 0 (flags == 0 is a read-only probe).
-				 *
-				 * Because there could be other subobjects of this object in
-				 * the array, this case means we always have to loop through
-				 * the whole array; we cannot exit early on a match.
-				 */
-				ObjectAddressExtra *thisextra = addrs->extras + i;
-
-				if (flags)
-					thisextra->flags |= (flags | DEPFLAG_SUBOBJECT);
-			}
+			thisextra->flags |= flags;
+			result = true;
+		}
+		else if (thisobj->objectSubId == 0)
+		{
+			/*
+			 * We get here if we find a need to delete a column after having
+			 * already decided to drop its whole table.  Obviously we no
+			 * longer need to drop the subobject, so report that we found the
+			 * subobject in the array.  But don't plaster its flags on the
+			 * whole object.
+			 */
+			result = true;
+		}
+		else if (object->objectSubId == 0)
+		{
+			/*
+			 * We get here if we find a need to delete a whole table after
+			 * having already decided to drop one of its columns.  We can't
+			 * report that the whole object is in the array, but we should
+			 * mark the subobject with the whole object's flags.
+			 *
+			 * It might seem attractive to physically delete the column's
+			 * array entry, or at least mark it as no longer needing separate
+			 * deletion.  But that could lead to, e.g., dropping the column's
+			 * datatype before we drop the table, which does not seem like a
+			 * good idea.  This is a very rare situation in practice, so we
+			 * just take the hit of doing a separate DROP COLUMN action even
+			 * though we know we're gonna delete the table later.
+			 *
+			 * What we can do, though, is mark this as a subobject so that we
+			 * don't report it separately, which is confusing because it's
+			 * unpredictable whether it happens or not.  But do so only if
+			 * flags != 0 (flags == 0 is a read-only probe).
+			 *
+			 * Because there could be other subobjects of this object in the
+			 * array, this case means we always have to go through all items
+			 * of the object; we cannot exit early on a match.
+			 */
+			if (flags)
+				thisextra->flags |= (flags | DEPFLAG_SUBOBJECT);
 		}
 	}
 
@@ -3076,6 +3141,9 @@ record_object_address_dependencies(const ObjectAddress *depender,
 void
 sort_object_addresses(ObjectAddresses *addrs)
 {
+	/* the index stores positions, which sorting would invalidate */
+	Assert(!addrs->index);
+
 	if (addrs->numrefs > 1)
 		qsort(addrs->refs, addrs->numrefs,
 			  sizeof(ObjectAddress),
@@ -3091,6 +3159,8 @@ free_object_addresses(ObjectAddresses *addrs)
 	pfree(addrs->refs);
 	if (addrs->extras)
 		pfree(addrs->extras);
+	if (addrs->index)
+		hash_destroy(addrs->index);
 	pfree(addrs);
 }
 

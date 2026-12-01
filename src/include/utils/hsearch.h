@@ -15,6 +15,9 @@
 #define HSEARCH_H
 
 
+/* Hash table control struct is an opaque type known only within dynahash.c */
+typedef struct HTAB HTAB;
+
 /*
  * Hash functions must have this signature.
  */
@@ -43,6 +46,179 @@ typedef void *(*HashCopyFunc) (void *dest, const void *src, Size keysize);
 typedef void *(*HashAllocFunc) (Size request, void *alloc_arg);
 
 /*
+ * The hash options that work for both backend-local and shared memory hash
+ * tables.  These are in a macro so that ShmemHashOpts can include the same
+ * fields, without the options that cannot work in shared memory.
+ *
+ * hash				custom hash function (NULL for default)
+ * match			custom comparison function (NULL for default)
+ * keycopy			custom key copy function (NULL for default)
+ * num_partitions	partition count (0 for none)
+ * keytype			HASH_STRINGS or HASH_BLOBS; required if the key is a char
+ *					array, otherwise derived from the key type
+ *
+ * HASH_COMMON_OPTS_COPY(src) expands to the designated initializers that copy
+ * these fields from *src.  It must be kept in sync with the field list.
+ */
+#define HASH_COMMON_OPTS_FIELDS \
+	HashValueFunc hash; \
+	HashCompareFunc match; \
+	HashCopyFunc keycopy; \
+	int64		num_partitions; \
+	int			keytype
+
+#define HASH_COMMON_OPTS_COPY(src) \
+	.hash = (src)->hash, \
+	.match = (src)->match, \
+	.keycopy = (src)->keycopy, \
+	.num_partitions = (src)->num_partitions, \
+	.keytype = (src)->keytype
+
+/*
+ * Hash options for the hash_make() macros.
+ *
+ * All fields are optional: zero-initialized fields use the appropriate
+ * default behavior.
+ */
+typedef struct HASHOPTS
+{
+	HASH_COMMON_OPTS_FIELDS;
+	HashAllocFunc alloc;		/* custom allocator (NULL for default) */
+	MemoryContext mcxt;			/* memory context (NULL for
+								 * CurrentMemoryContext) */
+	bool		fixed_size;		/* if true, hash table cannot grow */
+} HASHOPTS;
+
+/*
+ * What the type of a hash key tells us about how to hash and compare it.
+ *
+ * A NameData is always a string and a type that is not made of chars is
+ * always binary, so for those the hash_make() macros choose HASH_STRINGS or
+ * HASH_BLOBS themselves.  A char array can hold either a null-terminated
+ * string or binary data, so for that the caller has to say which one it is.
+ */
+typedef enum HashKeyKind
+{
+	HASH_KEY_KIND_BINARY,		/* anything but the below, uses HASH_BLOBS */
+	HASH_KEY_KIND_NAME,			/* NameData, uses HASH_STRINGS */
+	HASH_KEY_KIND_CHAR_ARRAY,	/* char[N], needs an explicit keytype */
+} HashKeyKind;
+
+/*
+ * Helpers to determine the HashKeyKind of a key type.
+ *
+ * HASH_PTR_KEY_KIND(ptr, size) checks whether the key pointer points to a
+ * char array of the given size or to a NameData.  The C version uses _Generic,
+ * which applies lvalue conversion (so a "char[size]" member decays to
+ * "char (*)[size]" here), and the C++ version reproduces that behavior with
+ * std::is_same over std::decay.
+ *
+ * HASH_TYPE_KEY_KIND(type) does the same for a bare type by forming a null
+ * pointer to it.  In C that is "(type *) NULL", but that spelling fails in C++
+ * for types containing brackets (e.g. char[64]), so C++ uses std::add_pointer_t
+ * instead.
+ */
+#ifdef __cplusplus
+#define HASH_PTR_KEY_KIND(ptr, size) \
+	(std::is_same<typename std::decay<decltype(ptr)>::type, char (*)[size]>::value ? HASH_KEY_KIND_CHAR_ARRAY : \
+	 std::is_same<typename std::decay<decltype(ptr)>::type, NameData *>::value ? HASH_KEY_KIND_NAME : \
+	 HASH_KEY_KIND_BINARY)
+#define HASH_TYPE_KEY_KIND(type) \
+	HASH_PTR_KEY_KIND(static_cast<std::add_pointer_t<type>>(nullptr), sizeof(type))
+#else
+#define HASH_PTR_KEY_KIND(ptr, size) \
+	_Generic((ptr), \
+			 char (*)[size]: HASH_KEY_KIND_CHAR_ARRAY, \
+			 NameData *: HASH_KEY_KIND_NAME, \
+			 default: HASH_KEY_KIND_BINARY)
+#define HASH_TYPE_KEY_KIND(type) \
+	HASH_PTR_KEY_KIND((type *) NULL, sizeof(type))
+#endif
+#define HASH_KEY_KIND(entrytype, keymember) \
+	HASH_PTR_KEY_KIND(&((entrytype *)0)->keymember, \
+					  sizeof(((entrytype *)0)->keymember))
+
+/*
+ * Spelling of a HASHOPTS compound literal for the hash_make macros.
+ *
+ * C spells this as the compound literal (HASHOPTS){...}.  GCC and Clang accept
+ * that spelling in C++ too, but MSVC's C++ compiler rejects it (error C4576),
+ * so in C++ we use aggregate brace-initialization instead, which relies on
+ * C++20 designated initializers for the optional fields.
+ */
+#ifdef __cplusplus
+#define HASH_MAKE_OPTS(...) HASHOPTS{__VA_ARGS__}
+#else
+#define HASH_MAKE_OPTS(...) (HASHOPTS){__VA_ARGS__}
+#endif
+
+/*
+ * Create a hash table with minimal boilerplate.
+ *
+ * This is the simplest way to create a hash table. It:
+ * - Derives keysize from the keymember's actual type
+ * - Derives entrysize from the entrytype
+ * - Chooses HASH_STRINGS or HASH_BLOBS based on the key type, if the type
+ *   leaves no choice (NameData is a string, anything that is not made of
+ *   chars is binary)
+ * - Uses CurrentMemoryContext by default
+ * - Validates that keymember is at offset 0
+ *
+ * Optional behavior is specified via designated initializers in the
+ * trailing varargs, which initialize a HASHOPTS struct.  See HASHOPTS for
+ * available fields.
+ *
+ * NOTE: A char[N] key can hold a null-terminated string, or binary data that
+ * might contain null bytes.  The type does not tell which, so for such a key
+ * you have to pass .keytype = HASH_STRINGS or .keytype = HASH_BLOBS, unless
+ * you pass a custom hash function.  Creating the hash table fails otherwise.
+ *
+ * Usage:
+ *   typedef struct { Oid oid; char *data; } MyEntry;
+ *   HTAB *h = hash_make(MyEntry, oid, "my table", 64);
+ *
+ *   typedef struct { char name[NAMEDATALEN]; char *data; } MyNamedEntry;
+ *   HTAB *h = hash_make(MyNamedEntry, name, "my table", 64,
+ *                       .keytype = HASH_STRINGS);
+ *
+ *   HTAB *h = hash_make(MyEntry, oid, "my table", 64,
+ *                       .mcxt = TopMemoryContext,
+ *                       .num_partitions = 16);
+ *
+ *   HTAB *h = hash_make(MyEntry, key, "my table", 64,
+ *                       .hash = my_hash_func,
+ *                       .match = my_match_func);
+ */
+#define hash_make(entrytype, keymember, tabname, nelem, ...) \
+	(StaticAssertExpr(offsetof(entrytype, keymember) == 0, \
+					  #keymember " must be first member in " #entrytype), \
+	 hash_make_impl((tabname), (nelem), \
+					sizeof(((entrytype *)0)->keymember), \
+					sizeof(entrytype), \
+					HASH_KEY_KIND(entrytype, keymember), \
+					HASH_MAKE_OPTS(__VA_ARGS__)))
+
+/*
+ * Create a hash set where the entire entry is the key.
+ *
+ * Like hash_make, but the key is the entire entry.  Same designated
+ * initializer syntax in the varargs for optional HASHOPTS fields.
+ */
+#define hashset_make(entrytype, tabname, nelem, ...) \
+	hash_make_impl((tabname), (nelem), sizeof(entrytype), sizeof(entrytype), \
+				   HASH_TYPE_KEY_KIND(entrytype), \
+				   HASH_MAKE_OPTS(__VA_ARGS__))
+
+/*
+ * Implementation function for hash_make/hashset_make macros.  Not meant to
+ * be called directly.
+ */
+extern HTAB *hash_make_impl(const char *tabname, int64 nelem,
+							Size keysize, Size entrysize,
+							HashKeyKind key_kind,
+							HASHOPTS opts);
+
+/*
  * HASHELEMENT is the private part of a hashtable entry.  The caller's data
  * follows the HASHELEMENT structure (on a MAXALIGN'd boundary).  The hash key
  * is expected to be at the start of the caller's hash entry data structure.
@@ -56,11 +232,11 @@ typedef struct HASHELEMENT
 /* Hash table header struct is an opaque type known only within dynahash.c */
 typedef struct HASHHDR HASHHDR;
 
-/* Hash table control struct is an opaque type known only within dynahash.c */
-typedef struct HTAB HTAB;
-
-/* Parameter data structure for hash_create */
-/* Only those fields indicated by hash_flags need be set */
+/*
+ * Parameter data structure for hash_create (which is the low-level method of
+ * initializing hash tables, hash_make macros are preferred)
+ * Only those fields indicated by hash_flags need be set
+ */
 typedef struct HASHCTL
 {
 	/* Used if HASH_PARTITION flag is set: */
@@ -121,11 +297,85 @@ typedef struct
 	uint32		hashvalue;		/* hashvalue to start seqscan over hash */
 } HASH_SEQ_STATUS;
 
+extern void hash_seq_init(HASH_SEQ_STATUS *status, HTAB *hashp);
+
+/*
+ * Same as hash_seq_init(), but returns the status struct instead of taking a
+ * pointer. This way we can use it in the initialization clause of a for loop,
+ * which we need in the foreach_hash macro.
+ *
+ * Not intended to be called directly by user code.
+ */
+static inline HASH_SEQ_STATUS
+foreach_hash_start(HTAB *hashp)
+{
+	HASH_SEQ_STATUS status;
+
+	hash_seq_init(&status, hashp);
+	return status;
+}
+
+
+/*
+ * foreach_hash - iterate over all entries in a hash table
+ *
+ * This macro simplifies hash table iteration by combining hash_seq_init
+ * and hash_seq_search into a single for-loop construct.
+ *
+ * Usage:
+ *   foreach_hash(MyEntry, entry, my_hashtable)
+ *   {
+ *       // use entry
+ *   }
+ *
+ * For early termination, use foreach_hash_term() before break:
+ *   foreach_hash(MyEntry, entry, my_hashtable)
+ *   {
+ *       if (found_it)
+ *       {
+ *           foreach_hash_term(entry);
+ *           break;
+ *       }
+ *   }
+ *
+ * This macro actually generates two loops in order to declare two variables of
+ * different types.  The outer loop only iterates once, so we expect optimizing
+ * compilers will unroll it, thereby optimizing it away. (This is the same
+ * trick that's used in the foreach_internal macro in pg_list.h)
+ */
+#define foreach_hash(type, var, htab) \
+	for (type *var = NULL, *var##__outerloop = (type *) 1; \
+		 var##__outerloop; \
+		 var##__outerloop = 0) \
+		for (HASH_SEQ_STATUS var##__status = foreach_hash_start(htab); \
+			 (var = (type *) hash_seq_search(&var##__status)) != NULL; )
+
+/*
+ * foreach_hash_term - terminate a foreach_hash loop early
+ *
+ * Always call this before breaking out of a foreach_hash loop, whether done by
+ * using "break", "return" or "goto". (Not needed when using "continue")
+ */
+#define foreach_hash_term(var) hash_seq_term(&var##__status)
+
+/*
+ * foreach_hash_restart - restart iteration from the beginning
+ *
+ * Use when modifications during iteration may have invalidated the scan.
+ * The next iteration will start from the first entry again.
+ */
+#define foreach_hash_restart(var, htab) \
+	(hash_seq_term(&var##__status), \
+	 hash_seq_init(&var##__status, htab))
+
 /*
  * prototypes for functions in dynahash.c
  */
 extern HTAB *hash_create(const char *tabname, int64 nelem,
 						 const HASHCTL *info, int flags);
+extern void hash_opts_init(HASHCTL *ctl, int *flags, const char *tabname,
+						   Size keysize, Size entrysize, HashKeyKind key_kind,
+						   const HASHOPTS *opts);
 extern void hash_destroy(HTAB *hashp);
 extern void hash_stats(const char *caller, HTAB *hashp);
 extern void *hash_search(HTAB *hashp, const void *keyPtr, HASHACTION action,
@@ -137,7 +387,6 @@ extern void *hash_search_with_hash_value(HTAB *hashp, const void *keyPtr,
 extern bool hash_update_hash_key(HTAB *hashp, void *existingEntry,
 								 const void *newKeyPtr);
 extern int64 hash_get_num_entries(HTAB *hashp);
-extern void hash_seq_init(HASH_SEQ_STATUS *status, HTAB *hashp);
 extern void hash_seq_init_with_hash_value(HASH_SEQ_STATUS *status,
 										  HTAB *hashp,
 										  uint32 hashvalue);
@@ -146,5 +395,26 @@ extern void hash_seq_term(HASH_SEQ_STATUS *status);
 extern Size hash_estimate_size(int64 num_entries, Size entrysize);
 extern void AtEOXact_HashTables(bool isCommit);
 extern void AtEOSubXact_HashTables(bool isCommit, int nestDepth);
+
+/* Is there an entry with this key in the hash table? */
+static inline bool
+hash_contains(HTAB *hashp, const void *key)
+{
+	return hash_search(hashp, key, HASH_FIND, NULL) != NULL;
+}
+
+/*
+ * Add the key to a hash table that is used as a set, i.e. one created with
+ * hashset_make() where the whole entry is the key.  Returns false if it was
+ * already in there.
+ */
+static inline bool
+hashset_insert(HTAB *set, const void *key)
+{
+	bool		found;
+
+	hash_search(set, key, HASH_ENTER, &found);
+	return !found;
+}
 
 #endif							/* HSEARCH_H */
