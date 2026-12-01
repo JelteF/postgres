@@ -1065,6 +1065,14 @@ jobs:
           call "C:\Program Files\Microsoft Visual Studio\2022\Enterprise\VC\Auxiliary\Build\vcvarsall.bat" x64
           meson test ${{env.MTEST_ARGS}} --num-processes 1 --repeat 30 --logbase with-linger postmaster/005_linger
 
+      - name: libpq TLS 1.3 test, 15x20 connections WITH linger
+        if: ${{ !cancelled() }}
+        env:
+          PG_TEST_LINGER_TIMEOUT: 30s
+        run: |
+          call "C:\Program Files\Microsoft Visual Studio\2022\Enterprise\VC\Auxiliary\Build\vcvarsall.bat" x64
+          meson test ${{env.MTEST_ARGS}} --num-processes 1 --repeat 15 --logbase ssl-with-linger ssl/006_linger
+
       - name: Linger test, 30 times WITHOUT linger
         if: ${{ !cancelled() }}
         env:
@@ -1072,6 +1080,14 @@ jobs:
         run: |
           call "C:\Program Files\Microsoft Visual Studio\2022\Enterprise\VC\Auxiliary\Build\vcvarsall.bat" x64
           meson test ${{env.MTEST_ARGS}} --num-processes 1 --repeat 30 --logbase without-linger postmaster/005_linger
+
+      - name: libpq TLS 1.3 test, 15x20 connections WITHOUT linger
+        if: ${{ !cancelled() }}
+        env:
+          PG_TEST_LINGER_TIMEOUT: 0
+        run: |
+          call "C:\Program Files\Microsoft Visual Studio\2022\Enterprise\VC\Auxiliary\Build\vcvarsall.bat" x64
+          meson test ${{env.MTEST_ARGS}} --num-processes 1 --repeat 15 --logbase ssl-without-linger ssl/006_linger
 
       - *upload_logs_step
 

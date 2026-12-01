@@ -15,6 +15,7 @@ tests += {
       't/003_sslinfo.pl',
       't/004_sni.pl',
       't/005_idle_fatal.pl',
+      't/006_linger.pl',
     ],
   },
 }
