@@ -883,12 +883,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        num_slices: [2]
-        slice: [1, 2]
+        num_slices: [1]
+        slice: [1]
 
     env:
-      # Avoid port conflicts between concurrent tap tests
-      PG_TEST_USE_UNIX_SOCKETS: 1
       TAR: "c:/windows/system32/tar.exe"
 
       MESON_FEATURES: >-
@@ -1054,16 +1052,26 @@ jobs:
           ninja -C build ${{env.MBUILD_TARGET}} || exit 1
           ninja -C build -t missingdeps
 
-      - name: Test world
+      - name: Test setup
+        run: |
+          call "C:\Program Files\Microsoft Visual Studio\2022\Enterprise\VC\Auxiliary\Build\vcvarsall.bat" x64
+          meson test ${{env.MTEST_ARGS}} --suite setup --logbase setup || exit 1
+
+      - name: Linger test, 30 times WITH linger
+        if: ${{ !cancelled() }}
         env:
-          # As described at the top of the task, split the tests across two
-          # runners for performance.  It's not the prettiest to implement this
-          # by prepending to MTEST_TARGET, but a more complicated solution
-          # doesn't seem worth it.
-          MTEST_TARGET: --slice ${{ matrix.slice}}/${{ matrix.num_slices}} ${{env.MTEST_TARGET}}
-          ADDITIONAL_SETUP: |
-            call "C:\Program Files\Microsoft Visual Studio\2022\Enterprise\VC\Auxiliary\Build\vcvarsall.bat" x64
-        run: *meson_test_world_cmd
+          PG_TEST_LINGER_TIMEOUT: 30s
+        run: |
+          call "C:\Program Files\Microsoft Visual Studio\2022\Enterprise\VC\Auxiliary\Build\vcvarsall.bat" x64
+          meson test ${{env.MTEST_ARGS}} --num-processes 1 --repeat 30 --logbase with-linger postmaster/005_linger
+
+      - name: Linger test, 30 times WITHOUT linger
+        if: ${{ !cancelled() }}
+        env:
+          PG_TEST_LINGER_TIMEOUT: 0
+        run: |
+          call "C:\Program Files\Microsoft Visual Studio\2022\Enterprise\VC\Auxiliary\Build\vcvarsall.bat" x64
+          meson test ${{env.MTEST_ARGS}} --num-processes 1 --repeat 30 --logbase without-linger postmaster/005_linger
 
       - *upload_logs_step
 

@@ -24,7 +24,7 @@ use Time::HiRes qw(usleep);
 my $node = PostgreSQL::Test::Cluster->new('primary');
 $node->init;
 $node->append_conf('postgresql.conf',
-	"client_connection_linger_timeout = '30s'");
+	"client_connection_linger_timeout = '$ENV{PG_TEST_LINGER_TIMEOUT}'");
 $node->start;
 
 if (!$node->raw_connect_works())
