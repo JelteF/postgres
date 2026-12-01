@@ -73,4 +73,20 @@ foreach my $i (1 .. 20)
 		  qr!SSL error: (ssl[a-z0-9/]*|tls) alert certificate revoked!);
 }
 
+# Do the same with a client that takes its time between the steps of
+# connection establishment, like an application with a busy event loop would.
+# That way the startup packet is sent well after the server has closed the
+# connection.
+foreach my $i (1 .. 10)
+{
+	my ($stdout, $stderr) = ('', '');
+	IPC::Run::run([ 'ssl_slow_connect', '50', $connstr ],
+		'>' => \$stdout,
+		'2>' => \$stderr);
+	like(
+		$stderr,
+		qr!SSL error: (ssl[a-z0-9/]*|tls) alert certificate revoked!,
+		"revoked client cert over TLS 1.3 with slow client, attempt $i");
+}
+
 done_testing();
