@@ -9,17 +9,17 @@
 # read yet.  client_connection_linger_timeout makes the backend keep reading
 # for a while after it has sent its error, so no reset is sent.
 #
-# A raw socket is used instead of libpq, because the test needs to control
-# exactly when the client sends and when it reads: the error has to be
-# sitting unread in the client's receive buffer while more data is sent.
+# This is tested using COPY FROM STDIN.  The backend is terminated while psql
+# is waiting for COPY data on its stdin.  libpq doesn't look at the socket
+# while it's buffering COPY data, so psql only finds out about the FATAL when
+# it asks for the result of the COPY, which is after it has sent the data and
+# the end-of-copy marker to the terminated backend.
 
 use strict;
 use warnings FATAL => 'all';
-use IO::Select;
 use PostgreSQL::Test::Cluster;
 use PostgreSQL::Test::Utils;
 use Test::More;
-use Time::HiRes qw(usleep);
 
 my $node = PostgreSQL::Test::Cluster->new('primary');
 $node->init;
@@ -27,56 +27,48 @@ $node->append_conf('postgresql.conf',
 	"client_connection_linger_timeout = '$ENV{PG_TEST_LINGER_TIMEOUT}'");
 $node->start;
 
-if (!$node->raw_connect_works())
-{
-	plan skip_all => "this test requires working raw_connect()";
-}
+$node->safe_psql('postgres', 'CREATE TABLE linger_copy (a int)');
 
-# Writing to a connection the server already closed raises SIGPIPE on
-# non-Windows platforms.  The failing send is the scenario being tested, so
-# it must not kill the test.
-local $SIG{PIPE} = 'IGNORE';
+my $timeout = IPC::Run::timer($PostgreSQL::Test::Utils::timeout_default);
+my ($stdin, $stdout, $stderr) = ('', '', '');
+my $psql = IPC::Run::start(
+	[
+		'psql', '--no-psqlrc', '--quiet', '--no-align', '--tuples-only',
+		'--file' => '-',
+		'--dbname' => $node->connstr('postgres')
+	],
+	'<' => \$stdin,
+	'>' => \$stdout,
+	'2>' => \$stderr,
+	$timeout);
 
-my $sock = $node->raw_connect();
+$stdin .= "SELECT pg_backend_pid();\n";
+pump_until($psql, $timeout, \$stdout, qr/[[:digit:]]+[\r\n]$/m);
+my $pid = $stdout;
+chomp $pid;
 
-# A v3 startup packet without any parameters.  The server rejects it because
-# no user name is specified, which doesn't depend on pg_hba.conf, so this
-# works no matter which authentication method the platform's tests use.
-$sock->send(pack("Nnn", 9, 3, 0) . "\0");
+$stdin .= "COPY linger_copy FROM STDIN;\n";
+$psql->pump_nb;
+$node->poll_query_until('postgres',
+	"SELECT wait_event = 'ClientRead' AND query LIKE 'COPY%' FROM pg_stat_activity WHERE pid = $pid"
+) or die "timed out waiting for COPY to start";
 
-# Wait for the error to arrive, without reading it.
-IO::Select->new($sock)->can_read($PostgreSQL::Test::Utils::timeout_default)
-  or die "timed out waiting for the server's response";
+# pg_terminate_backend()'s timeout argument can't be used to wait for the
+# backend to be gone, because the backend only exits once it's done
+# lingering, which is after psql has closed the connection.  So wait for the
+# FATAL to show up in the log instead.
+my $log_offset = -s $node->logfile;
+$node->safe_psql('postgres', "SELECT pg_terminate_backend($pid)");
+$node->wait_for_log(
+	qr/FATAL:  terminating connection due to administrator command/,
+	$log_offset);
 
-# Keep sending for a while.  Being readable only tells us the error has
-# arrived, not that the backend has closed its socket already, so a single
-# send could still be received normally even without lingering.  Sending
-# repeatedly for a second makes sure that some of the data arrives after the
-# backend would have been gone.  Errors are ignored, since without lingering
-# the sends are expected to start failing.
-for (1 .. 10)
-{
-	$sock->send("x" x 16);
-	usleep(100_000);
-}
-
-my $response = '';
-while (1)
-{
-	my $nread = sysread($sock, my $chunk, 8192);
-	if (!defined $nread)
-	{
-		diag "reading the server's response failed: $!";
-		last;
-	}
-	last if $nread == 0;
-	$response .= $chunk;
-}
-$sock->close();
-
+$stdin .= "1\n2\n\\.\n";
+pump_until($psql, $timeout, \$stderr, qr/connection to server was lost/);
+$psql->finish;
 like(
-	$response,
-	qr/no PostgreSQL user name specified in startup packet/,
-	'error is received by a client that sent data after it arrived');
+	$stderr,
+	qr/FATAL:  terminating connection due to administrator command/,
+	'FATAL is reported after sending COPY data');
 
 done_testing();
