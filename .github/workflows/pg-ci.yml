@@ -1067,7 +1067,7 @@ jobs:
           meson test ${{env.MTEST_ARGS}} --logbase base-without ssl/006_linger
           curl -fsSL -o clumsy.zip https://github.com/jagt/clumsy/releases/download/0.3/clumsy-0.3-win64-a.zip || exit 1
           mkdir clumsy
-          tar -xf clumsy.zip -C clumsy || exit 1
+          c:\windows\system32\tar.exe -xf clumsy.zip -C clumsy || exit 1
           dir /s /b clumsy
           for /r clumsy %%f in (clumsy*.exe) do set CLUMSY=%%f
           echo starting %CLUMSY%
