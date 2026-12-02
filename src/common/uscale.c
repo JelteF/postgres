@@ -50,6 +50,9 @@
 #include "postgres_fe.h"
 #endif
 
+#include <errno.h>
+#include <math.h>
+
 #include "common/uscale.h"
 #include "port/pg_bitutils.h"
 #include "uscale_table.h"
@@ -232,10 +235,17 @@ static double Parse(uint64_t d, int p) {
 	int e = 53 - b - lp;
 	if (e > 1074)
 		e = 1074;
-	unrounded u = uscale(d<<(64-b), prescale(e-(64-b), p, lp));
+	Scalers c = prescale(e-(64-b), p, lp);
+	// The value is below a quarter of the smallest subnormal, so it
+	// rounds to zero. uscale can't handle such shifts in C.
+	if (c.s >= 64)
+		return 0;
+	unrounded u = uscale(d<<(64-b), c);
 	int adj = (u >= (1ULL<<55)-2);
 	u = (u>>adj) | (u&1);
 	e -= adj;
+	if (1075-e > 2046)
+		return HUGE_VAL;
 	uint64_t m = uround(u);
 	return pack64(m, -e);
 }
@@ -256,10 +266,17 @@ static float Parse32(uint64_t d, int p) {
 	int e = 24 - b - lp;
 	if (e > 149)
 		e = 149;
-	unrounded u = uscale(d<<(64-b), prescale(e-(64-b), p, lp));
+	Scalers c = prescale(e-(64-b), p, lp);
+	// The value is below a quarter of the smallest subnormal, so it
+	// rounds to zero. uscale can't handle such shifts in C.
+	if (c.s >= 64)
+		return 0;
+	unrounded u = uscale(d<<(64-b), c);
 	int adj = (u >= (1ULL<<26)-2);
 	u = (u>>adj) | (u&1);
 	e -= adj;
+	if (150-e > 254)
+		return HUGE_VALF;
 	uint64_t m = uround(u);
 	return pack32(m, -e);
 }
@@ -314,12 +331,11 @@ static int isDigit(char c) {
 
 // scanDecimal reads a plain decimal number from s: an optional sign, digits
 // with an optional decimal point, and an optional exponent. It stores its
-// value as (-1)***negp * *dp * 10***pp, and in *endp where strtod would
-// stop reading. It returns 0 for anything that should be left to strtod:
-// input without digits (including "inf" and "nan"), hexadecimal input, more
-// than 19 significant digits, and non-zero values whose leading digit's
-// decimal exponent is outside [minLead, maxLead].
-static int scanDecimal(const char *s, const char **endp, int minLead, int maxLead, int *negp, uint64_t *dp, int *pp) {
+// value as (-1)***negp * *dp * 10***pp, the number of digits of *dp in
+// *ndp, and in *endp where strtod would stop reading. It returns 0 for
+// anything that should be left to strtod: input without digits (including
+// "inf" and "nan"), hexadecimal input and more than 19 significant digits.
+static int scanDecimal(const char *s, const char **endp, int *negp, uint64_t *dp, int *pp, int *ndp) {
 	const int maxDigits = 19;
 	uint64_t d = 0;
 	int nd = 0;
@@ -381,27 +397,40 @@ static int scanDecimal(const char *s, const char **endp, int minLead, int maxLea
 		}
 	}
 
-	if(d != 0 && (p+nd-1 < minLead || p+nd-1 > maxLead))
-		return 0;
 	*endp = s;
 	*dp = d;
 	*pp = p;
+	*ndp = nd;
 	return 1;
 }
 
 // uscale_strtod is a fast path for strtod. If it returns true, *result and
-// *endptr are what strtod would have produced, and strtod would not have
-// set errno. Otherwise the caller has to use strtod.
+// *endptr are what strtod would have produced, and errno is set to ERANGE
+// if the result overflowed or underflowed to zero. Unlike some strtod
+// implementations, it does not set ERANGE for non-zero results whose exact
+// value is below the smallest normal number. If it returns false, the
+// caller has to use strtod.
 bool uscale_strtod(const char *str, const char **endptr, double *result) {
-	int neg;
+	int neg, p, nd;
 	uint64_t d;
-	int p;
-	// Values with a leading digit in [1e-307, 1e307] are normal doubles
-	// (DBL_MIN is about 2.2e-308 and DBL_MAX about 1.8e308), so neither
-	// underflow nor overflow has to be handled.
-	if(!scanDecimal(str, endptr, -307, 307, &neg, &d, &p))
+	if(!scanDecimal(str, endptr, &neg, &d, &p, &nd))
 		return false;
-	double f = d == 0 ? 0 : Parse(d, p);
+	double f = 0;
+	if(d != 0) {
+		// The value is in [10**lead, 10**(lead+1)). Below 1e-324 it rounds
+		// to zero (the smallest subnormal is about 4.9e-324), and from
+		// 1e309 on it overflows (DBL_MAX is about 1.8e308). In between,
+		// p is within the range of pow10Tab.
+		int lead = p+nd-1;
+		if(lead < -324)
+			f = 0;
+		else if(lead > 308)
+			f = HUGE_VAL;
+		else
+			f = Parse(d, p);
+		if(f == 0 || isinf(f))
+			errno = ERANGE;
+	}
 	*result = neg ? -f : f;
 	return true;
 }
@@ -409,13 +438,24 @@ bool uscale_strtod(const char *str, const char **endptr, double *result) {
 // uscale_strtof is uscale_strtod for strtof. It rounds the decimal value
 // directly to a float, so it does not suffer from double rounding.
 bool uscale_strtof(const char *str, const char **endptr, float *result) {
-	int neg;
+	int neg, p, nd;
 	uint64_t d;
-	int p;
-	// FLT_MIN is about 1.2e-38 and FLT_MAX about 3.4e38.
-	if(!scanDecimal(str, endptr, -37, 37, &neg, &d, &p))
+	if(!scanDecimal(str, endptr, &neg, &d, &p, &nd))
 		return false;
-	float f = d == 0 ? 0 : Parse32(d, p);
+	float f = 0;
+	if(d != 0) {
+		// The smallest subnormal float is about 1.4e-45 and FLT_MAX is
+		// about 3.4e38.
+		int lead = p+nd-1;
+		if(lead < -46)
+			f = 0;
+		else if(lead > 38)
+			f = HUGE_VALF;
+		else
+			f = Parse32(d, p);
+		if(f == 0 || isinf(f))
+			errno = ERANGE;
+	}
 	*result = neg ? -f : f;
 	return true;
 }
