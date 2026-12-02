@@ -214,12 +214,11 @@ static unrounded uscale(uint64_t x, Scalers c) {
 	return (hi>>c.s) | sticky;
 }
 
-#ifdef NOT_USED
 static int bitsLen64(uint64_t x) {
-	return 64 - __builtin_clzll(x);
+	return pg_leftmost_one_pos64(x) + 1;
 }
 
-double pack64(uint64_t m, int e) {
+static double pack64(uint64_t m, int e) {
 	if((m & (1ULL<<52)) != 0)
 		m = (m&~(1ULL<<52)) | ((uint64_t)(1075+e)<<52);
 	double f;
@@ -227,7 +226,7 @@ double pack64(uint64_t m, int e) {
 	return f;
 }
 
-double Parse(uint64_t d, int p) {
+static double Parse(uint64_t d, int p) {
 	int b = bitsLen64(d);
 	int lp = log2Pow10(p);
 	int e = 53 - b - lp;
@@ -235,12 +234,35 @@ double Parse(uint64_t d, int p) {
 		e = 1074;
 	unrounded u = uscale(d<<(64-b), prescale(e-(64-b), p, lp));
 	int adj = (u >= (1ULL<<55)-2);
-	u = (u>>adj) | u&1;
+	u = (u>>adj) | (u&1);
 	e -= adj;
 	uint64_t m = uround(u);
 	return pack64(m, -e);
 }
-#endif
+
+static float pack32(uint64_t m, int e) {
+	uint32_t b = m;
+	if((m & (1ULL<<23)) != 0)
+		b = (m&~(1ULL<<23)) | ((uint32_t)(150+e)<<23);
+	float f;
+	memcpy(&f, &b, sizeof f);
+	return f;
+}
+
+// Parse32 is Parse for floats.
+static float Parse32(uint64_t d, int p) {
+	int b = bitsLen64(d);
+	int lp = log2Pow10(p);
+	int e = 24 - b - lp;
+	if (e > 149)
+		e = 149;
+	unrounded u = uscale(d<<(64-b), prescale(e-(64-b), p, lp));
+	int adj = (u >= (1ULL<<26)-2);
+	u = (u>>adj) | (u&1);
+	e -= adj;
+	uint64_t m = uround(u);
+	return pack32(m, -e);
+}
 
 // Short computes the shortest decimal d * 10**p for m * 2**e, where m is
 // left-justified, b0 is the number of zero bits below the mantissa of a
@@ -286,59 +308,117 @@ static void Short(uint64_t m, int e, int b0, int minExp, uint64_t *dp, int *pp) 
 	*pp = -p;
 }
 
-#ifdef NOT_USED
 static int isDigit(char c) {
 	return (unsigned char)(c-'0') <= 9;
 }
 
-static double uscalecStrtod(char *s, char *e) {
-	// Read digits.
+// scanDecimal reads a plain decimal number from s: an optional sign, digits
+// with an optional decimal point, and an optional exponent. It stores its
+// value as (-1)***negp * *dp * 10***pp, and in *endp where strtod would
+// stop reading. It returns 0 for anything that should be left to strtod:
+// input without digits (including "inf" and "nan"), hexadecimal input, more
+// than 19 significant digits, and non-zero values whose leading digit's
+// decimal exponent is outside [minLead, maxLead].
+static int scanDecimal(const char *s, const char **endp, int minLead, int maxLead, int *negp, uint64_t *dp, int *pp) {
 	const int maxDigits = 19;
 	uint64_t d = 0;
-	int frac = 0;
-	int i = 0;
-	int len = e - s;
-	for(; i < len && isDigit(s[i]); i++)
-		d = d*10 + s[i] - '0';
-	if(i > maxDigits)
-		return 0;
-	if(i < len && s[i] == '.') {
-		i++;
-		for(; i < len && isDigit(s[i]); i++) {
-			d = d*10 + s[i] - '0';
-			frac++;
-		}
-		if(i == 1 || i > maxDigits+1)
-			return 0;
+	int nd = 0;
+	int p = 0;
+	int any = 0;
+
+	*negp = 0;
+	if(*s == '+' || *s == '-') {
+		*negp = *s == '-';
+		s++;
 	}
-	if(i == 0)
+	if(s[0] == '0' && (s[1] == 'x' || s[1] == 'X'))
 		return 0;
 
-	// Read exponent.
-	int p = 0;
-	if(i < len && (s[i] == 'e' || s[i] == 'E')) {
-		i++;
-		int sign = +1;
-		if(i < len) {
-			if(s[i] == '-') {
-				sign = -1;
-				i++;
-			} else if(s[i] == '+') {
-				i++;
-			}
-		}
-		if(i >= len || len-i > 3)
+	// Read digits, skipping leading zeros.
+	for(; isDigit(*s); s++) {
+		any = 1;
+		if(nd == 0 && *s == '0')
+			continue;
+		if(nd == maxDigits)
 			return 0;
-		for(; i < len && isDigit(s[i]); i++)
-			p = p*10 + s[i] - '0';
-		p *= sign;
+		d = d*10 + *s - '0';
+		nd++;
 	}
-	if(i != len)
+	if(*s == '.') {
+		for(s++; isDigit(*s); s++) {
+			any = 1;
+			p--;
+			if(nd == 0 && *s == '0')
+				continue;
+			if(nd == maxDigits)
+				return 0;
+			d = d*10 + *s - '0';
+			nd++;
+		}
+	}
+	if(!any)
 		return 0;
-	return Parse(d, p-frac);
+
+	// Read exponent. Without digits, the 'e' is not part of the number.
+	if(*s == 'e' || *s == 'E') {
+		const char *t = s+1;
+		int sign = +1;
+		if(*t == '-') {
+			sign = -1;
+			t++;
+		} else if(*t == '+') {
+			t++;
+		}
+		if(isDigit(*t)) {
+			int x = 0;
+			for(; isDigit(*t); t++) {
+				// Large enough to fail the range check below.
+				if(x < 100000)
+					x = x*10 + *t - '0';
+			}
+			p += sign*x;
+			s = t;
+		}
+	}
+
+	if(d != 0 && (p+nd-1 < minLead || p+nd-1 > maxLead))
+		return 0;
+	*endp = s;
+	*dp = d;
+	*pp = p;
+	return 1;
 }
 
-#endif
+// uscale_strtod is a fast path for strtod. If it returns true, *result and
+// *endptr are what strtod would have produced, and strtod would not have
+// set errno. Otherwise the caller has to use strtod.
+bool uscale_strtod(const char *str, const char **endptr, double *result) {
+	int neg;
+	uint64_t d;
+	int p;
+	// Values with a leading digit in [1e-307, 1e307] are normal doubles
+	// (DBL_MIN is about 2.2e-308 and DBL_MAX about 1.8e308), so neither
+	// underflow nor overflow has to be handled.
+	if(!scanDecimal(str, endptr, -307, 307, &neg, &d, &p))
+		return false;
+	double f = d == 0 ? 0 : Parse(d, p);
+	*result = neg ? -f : f;
+	return true;
+}
+
+// uscale_strtof is uscale_strtod for strtof. It rounds the decimal value
+// directly to a float, so it does not suffer from double rounding.
+bool uscale_strtof(const char *str, const char **endptr, float *result) {
+	int neg;
+	uint64_t d;
+	int p;
+	// FLT_MIN is about 1.2e-38 and FLT_MAX about 3.4e38.
+	if(!scanDecimal(str, endptr, -37, 37, &neg, &d, &p))
+		return false;
+	float f = d == 0 ? 0 : Parse32(d, p);
+	*result = neg ? -f : f;
+	return true;
+}
 
 static void unpack32(float f, uint64_t *mp, int *ep) {
 	uint32_t b;

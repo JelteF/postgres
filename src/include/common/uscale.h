@@ -16,4 +16,7 @@
 extern uint64 uscale_shortest_double(double f, int32 *exponent);
 extern uint32 uscale_shortest_float(float f, int32 *exponent);
 
+extern bool uscale_strtod(const char *str, const char **endptr, double *result);
+extern bool uscale_strtof(const char *str, const char **endptr, float *result);
+
 #endif							/* USCALE_H */
