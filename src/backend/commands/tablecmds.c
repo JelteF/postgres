@@ -173,7 +173,7 @@ typedef enum AlterTablePass
 typedef struct AlteredTableInfo
 {
 	/* Information saved before any work commences: */
-	Oid			relid;			/* Relation to work on */
+	Oid			relid;			/* Relation to work on, hash key */
 	char		relkind;		/* Its relkind */
 	TupleDesc	oldDesc;		/* Pre-modification tuple descriptor */
 
@@ -330,6 +330,23 @@ struct DropRelationCallbackState
 	char		actual_relpersistence;
 };
 
+/*
+ * The ALTER TABLE work queue.  The many functions that work on it only need
+ * the List of AlteredTableInfos and get a pointer to that as a "List **wqueue"
+ * argument.  ATGetQueueEntry() also needs to find the AlteredTableInfo of a
+ * given table.  Searching the List for that would make altering a table with
+ * many children O(N^2), so there's a hash table for it too.  To get from a
+ * wqueue pointer to that hash table, the List has to be the first field.
+ */
+typedef struct AlterTableQueue
+{
+	List	   *tabs;			/* AlteredTableInfos, in the order of creation */
+	HTAB	   *tabs_by_relid;	/* the same AlteredTableInfos, or NULL if none */
+} AlterTableQueue;
+
+StaticAssertDecl(offsetof(AlterTableQueue, tabs) == 0,
+				 "tabs must be the first field of AlterTableQueue");
+
 /* Alter table target-type flags for ATSimplePermissions */
 #define		ATT_TABLE				0x0001
 #define		ATT_VIEW				0x0002
@@ -412,7 +429,7 @@ static bool ATExecAlterFKConstrEnforceability(List **wqueue, ATAlterConstraint *
 static bool ATExecAlterCheckConstrEnforceability(List **wqueue, ATAlterConstraint *cmdcon,
 												 Relation conrel, HeapTuple contuple,
 												 bool recurse, bool recursing,
-												 List *changing_conids,
+												 HTAB *changing_conids,
 												 LOCKMODE lockmode);
 static bool ATExecAlterConstrDeferrability(List **wqueue, ATAlterConstraint *cmdcon,
 										   Relation conrel, Relation tgrel, Relation rel,
@@ -435,7 +452,7 @@ static void AlterFKConstrEnforceabilityRecurse(List **wqueue, ATAlterConstraint 
 static void AlterCheckConstrEnforceabilityRecurse(List **wqueue, ATAlterConstraint *cmdcon,
 												  Relation conrel, Oid conrelid,
 												  bool recurse, bool recursing,
-												  List *changing_conids,
+												  HTAB *changing_conids,
 												  LOCKMODE lockmode);
 static void AlterConstrDeferrabilityRecurse(List **wqueue, ATAlterConstraint *cmdcon,
 											Relation conrel, Relation tgrel, Relation rel,
@@ -445,7 +462,7 @@ static void AlterConstrUpdateConstraintEntry(ATAlterConstraint *cmdcon, Relation
 											 HeapTuple contuple);
 static bool ATCheckCheckConstrHasEnforcedParent(Relation conrel, Relation rel,
 												HeapTuple contuple,
-												List *changing_conids,
+												HTAB *changing_conids,
 												Oid *enforced_parentoid);
 static ObjectAddress ATExecValidateConstraint(List **wqueue,
 											  Relation rel, char *constrName,
@@ -1907,6 +1924,7 @@ ExecuteTruncate(TruncateStmt *stmt)
 	List	   *rels = NIL;
 	List	   *relids = NIL;
 	List	   *relids_logged = NIL;
+	HTAB	   *relids_seen = hashset_make(Oid, "truncated relids", 32);
 	ListCell   *cell;
 
 	/*
@@ -1925,7 +1943,7 @@ ExecuteTruncate(TruncateStmt *stmt)
 										   NULL);
 
 		/* don't throw error for "TRUNCATE foo, foo" */
-		if (list_member_oid(relids, myrelid))
+		if (!hashset_insert(relids_seen, &myrelid))
 			continue;
 
 		/* open the relation, we already hold a lock on it */
@@ -1955,7 +1973,7 @@ ExecuteTruncate(TruncateStmt *stmt)
 			{
 				Oid			childrelid = lfirst_oid(child);
 
-				if (list_member_oid(relids, childrelid))
+				if (!hashset_insert(relids_seen, &childrelid))
 					continue;
 
 				/* find_all_inheritors already got lock */
@@ -2207,19 +2225,9 @@ ExecuteTruncateGuts(List *explicit_rels,
 
 			/* First time through, initialize hashtable for foreign tables */
 			if (!ft_htab)
-			{
-				HASHCTL		hctl;
-
-				memset(&hctl, 0, sizeof(HASHCTL));
-				hctl.keysize = sizeof(Oid);
-				hctl.entrysize = sizeof(ForeignTruncateInfo);
-				hctl.hcxt = CurrentMemoryContext;
-
-				ft_htab = hash_create("TRUNCATE for Foreign Tables",
-									  32,	/* start small and extend */
-									  &hctl,
-									  HASH_ELEM | HASH_BLOBS | HASH_CONTEXT);
-			}
+				ft_htab = hash_make(ForeignTruncateInfo, serverid,
+									"TRUNCATE for Foreign Tables",
+									32);	/* start small and extend */
 
 			/* Find or create cached entry for the foreign table */
 			ft_info = hash_search(ft_htab, &serverid, HASH_ENTER, &found);
@@ -2299,14 +2307,9 @@ ExecuteTruncateGuts(List *explicit_rels,
 	/* Now go through the hash table, and truncate foreign tables */
 	if (ft_htab)
 	{
-		ForeignTruncateInfo *ft_info;
-		HASH_SEQ_STATUS seq;
-
-		hash_seq_init(&seq, ft_htab);
-
 		PG_TRY();
 		{
-			while ((ft_info = hash_seq_search(&seq)) != NULL)
+			foreach_hash(ForeignTruncateInfo, ft_info, ft_htab)
 			{
 				FdwRoutine *routine = GetFdwRoutineByServerId(ft_info->serverid);
 
@@ -4938,7 +4941,8 @@ ATController(AlterTableStmt *parsetree,
 			 Relation rel, List *cmds, bool recurse, LOCKMODE lockmode,
 			 AlterTableUtilityContext *context)
 {
-	List	   *wqueue = NIL;
+	AlterTableQueue queue = {0};
+	List	  **wqueue = &queue.tabs;
 	ListCell   *lcmd;
 
 	/* Phase 1: preliminary examination of commands, create work queue */
@@ -4946,17 +4950,17 @@ ATController(AlterTableStmt *parsetree,
 	{
 		AlterTableCmd *cmd = (AlterTableCmd *) lfirst(lcmd);
 
-		ATPrepCmd(&wqueue, rel, cmd, recurse, false, lockmode, context);
+		ATPrepCmd(wqueue, rel, cmd, recurse, false, lockmode, context);
 	}
 
 	/* Close the relation, but keep lock until commit */
 	relation_close(rel, NoLock);
 
 	/* Phase 2: update system catalogs */
-	ATRewriteCatalogs(&wqueue, lockmode, context);
+	ATRewriteCatalogs(wqueue, lockmode, context);
 
 	/* Phase 3: scan/rewrite tables as needed, and run afterStmts */
-	ATRewriteTables(parsetree, &wqueue, lockmode, context);
+	ATRewriteTables(parsetree, wqueue, lockmode, context);
 }
 
 /*
@@ -6644,22 +6648,24 @@ ATRewriteTable(AlteredTableInfo *tab, Oid OIDNewHeap)
 static AlteredTableInfo *
 ATGetQueueEntry(List **wqueue, Relation rel)
 {
+	AlterTableQueue *queue = (AlterTableQueue *) wqueue;
 	Oid			relid = RelationGetRelid(rel);
 	AlteredTableInfo *tab;
-	ListCell   *ltab;
+	bool		found;
 
-	foreach(ltab, *wqueue)
-	{
-		tab = (AlteredTableInfo *) lfirst(ltab);
-		if (tab->relid == relid)
-			return tab;
-	}
+	if (queue->tabs_by_relid == NULL)
+		queue->tabs_by_relid = hash_make(AlteredTableInfo, relid,
+										 "ALTER TABLE work queue", 32);
+
+	tab = hash_search(queue->tabs_by_relid, &relid, HASH_ENTER, &found);
+	if (found)
+		return tab;
 
 	/*
 	 * Not there, so add it.  Note that we make a copy of the relation's
 	 * existing descriptor before anything interesting can happen to it.
 	 */
-	tab = palloc0_object(AlteredTableInfo);
+	memset(tab, 0, sizeof(AlteredTableInfo));
 	tab->relid = relid;
 	tab->rel = NULL;			/* set later */
 	tab->relkind = rel->rd_rel->relkind;
@@ -7034,18 +7040,10 @@ void
 find_composite_type_dependencies(Oid typeOid, Relation origRelation,
 								 const char *origTypeName)
 {
-	HASHCTL		hctl;
 	HTAB	   *visited;
 
-	memset(&hctl, 0, sizeof(HASHCTL));
-	hctl.keysize = sizeof(Oid);
-	hctl.entrysize = sizeof(Oid);
-	hctl.hcxt = CurrentMemoryContext;
-
-	visited = hash_create("visited types",
-						  32,	/* start small and extend */
-						  &hctl,
-						  HASH_ELEM | HASH_BLOBS | HASH_CONTEXT);
+	visited = hashset_make(Oid, "visited types",
+						   32); /* start small and extend */
 
 	find_composite_type_dependencies_recurse(typeOid, origRelation, origTypeName,
 											 visited);
@@ -13056,7 +13054,7 @@ ATExecAlterConstraintInternal(List **wqueue, ATAlterConstraint *cmdcon,
 		else if (currcon->contype == CONSTRAINT_CHECK)
 			changed = ATExecAlterCheckConstrEnforceability(wqueue, cmdcon, conrel,
 														   contuple, recurse, false,
-														   NIL, lockmode);
+														   NULL, lockmode);
 	}
 	else if (cmdcon->alterDeferrability &&
 			 ATExecAlterConstrDeferrability(wqueue, cmdcon, conrel, tgrel, rel,
@@ -13244,7 +13242,7 @@ static bool
 ATExecAlterCheckConstrEnforceability(List **wqueue, ATAlterConstraint *cmdcon,
 									 Relation conrel, HeapTuple contuple,
 									 bool recurse, bool recursing,
-									 List *changing_conids,
+									 HTAB *changing_conids,
 									 LOCKMODE lockmode)
 {
 	Form_pg_constraint currcon;
@@ -13348,7 +13346,7 @@ ATExecAlterCheckConstrEnforceability(List **wqueue, ATAlterConstraint *cmdcon,
 		 */
 		if (!recursing && !currcon->connoinherit)
 		{
-			Assert(changing_conids == NIL);
+			Assert(changing_conids == NULL);
 
 			children = find_all_inheritors(RelationGetRelid(rel),
 										   lockmode, NULL);
@@ -13360,7 +13358,10 @@ ATExecAlterCheckConstrEnforceability(List **wqueue, ATAlterConstraint *cmdcon,
 			 * above.
 			 */
 			if (!cmdcon->is_enforced)
-				changing_conids = list_make1_oid(currcon->oid);
+			{
+				changing_conids = hashset_make(Oid, "changing constraints", 32);
+				hashset_insert(changing_conids, &currcon->oid);
+			}
 
 			foreach_oid(childoid, children)
 			{
@@ -13391,11 +13392,14 @@ ATExecAlterCheckConstrEnforceability(List **wqueue, ATAlterConstraint *cmdcon,
 				 * independently on child tables.
 				 */
 				if (!cmdcon->is_enforced)
-					changing_conids =
-						list_append_unique_oid(changing_conids,
-											   get_relation_constraint_oid(childoid,
-																		   cmdcon->conname,
-																		   false));
+				{
+					Oid			childconid;
+
+					childconid = get_relation_constraint_oid(childoid,
+															 cmdcon->conname,
+															 false);
+					hashset_insert(changing_conids, &childconid);
+				}
 			}
 		}
 
@@ -13458,7 +13462,7 @@ static void
 AlterCheckConstrEnforceabilityRecurse(List **wqueue, ATAlterConstraint *cmdcon,
 									  Relation conrel, Oid conrelid,
 									  bool recurse, bool recursing,
-									  List *changing_conids,
+									  HTAB *changing_conids,
 									  LOCKMODE lockmode)
 {
 	SysScanDesc pscan;
@@ -13502,7 +13506,7 @@ AlterCheckConstrEnforceabilityRecurse(List **wqueue, ATAlterConstraint *cmdcon,
 static bool
 ATCheckCheckConstrHasEnforcedParent(Relation conrel, Relation rel,
 									HeapTuple contuple,
-									List *changing_conids,
+									HTAB *changing_conids,
 									Oid *enforced_parentoid)
 {
 	Form_pg_constraint currcon;
@@ -13585,7 +13589,8 @@ ATCheckCheckConstrHasEnforcedParent(Relation conrel, Relation rel,
 			 * this check.
 			 */
 			if (!rel->rd_rel->relispartition &&
-				list_member_oid(changing_conids, parentcon->oid))
+				changing_conids != NULL &&
+				hash_contains(changing_conids, &parentcon->oid))
 			{
 				Oid			parent_enforced_parentoid = InvalidOid;
 
