@@ -3500,6 +3500,83 @@ PQsendFlushRequest(PGconn *conn)
 	return 1;
 }
 
+/*
+ * PQchangeProtocolExtension
+ *		Change the value of a protocol extension on the server, and wait for
+ *		the result.
+ */
+PGresult *
+PQchangeProtocolExtension(PGconn *conn, const char *name, const char *value)
+{
+	if (!PQexecStart(conn))
+		return NULL;
+	if (!PQsendChangeProtocolExtension(conn, name, value))
+		return NULL;
+	return PQexecFinish(conn);
+}
+
+/*
+ * PQsendChangeProtocolExtension
+ *		Submit a request to change the value of a protocol extension on the
+ *		server, but don't wait for it to finish.
+ *
+ * Returns 1 on success and 0 on failure.
+ */
+int
+PQsendChangeProtocolExtension(PGconn *conn, const char *name, const char *value)
+{
+	PGcmdQueueEntry *entry;
+
+	if (!PQsendQueryStart(conn, true))
+		return 0;
+
+	if (!name || !value)
+	{
+		libpq_append_conn_error(conn, "protocol extension name or value is a null pointer");
+		return 0;
+	}
+
+	entry = pqAllocCmdQueueEntry(conn);
+	if (entry == NULL)
+		return 0;				/* error msg already set */
+
+	if (pqPutMsgStart(PqMsg_ChangeProtocolExtension, conn) < 0 ||
+		pqPuts(name, conn) < 0 ||
+		pqPuts(value, conn) < 0 ||
+		pqPutMsgEnd(conn) < 0)
+		goto sendFailed;
+
+	/*
+	 * The server handles this message like an extended query message, so
+	 * outside of pipeline mode we need to send a Sync to get ReadyForQuery.
+	 */
+	if (conn->pipelineStatus == PQ_PIPELINE_OFF)
+	{
+		if (pqPutMsgStart(PqMsg_Sync, conn) < 0 ||
+			pqPutMsgEnd(conn) < 0)
+			goto sendFailed;
+	}
+
+	entry->queryclass = PGQUERY_CHANGE_PROTOCOL_EXTENSION;
+
+	/*
+	 * Give the data a push (in pipeline mode, only if we're past the size
+	 * threshold).  In nonblock mode, don't complain if we're unable to send
+	 * it all; PQgetResult() will do any additional flushing needed.
+	 */
+	if (pqPipelineFlush(conn) < 0)
+		goto sendFailed;
+
+	pqAppendCmdQueueEntry(conn, entry);
+
+	return 1;
+
+sendFailed:
+	pqRecycleCmdQueueEntry(conn, entry);
+	/* error message should be set up already */
+	return 0;
+}
+
 /* ====== accessor funcs for PGresult ======== */
 
 ExecStatusType
