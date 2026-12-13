@@ -1055,24 +1055,41 @@ static void
 exec_change_protocol_extension(StringInfo msg)
 {
 	const char *name;
+	const char *value;
+	const char *current_value;
+	bool		success;
 	StringInfoData buf;
 
 	name = pq_getmsgstring(msg);
-	(void) pq_getmsgstring(msg);	/* the new value */
+	value = pq_getmsgstring(msg);
 	pq_getmsgend(msg);
 
-	/* There are no protocol extensions that can be changed yet */
-	ereport(WARNING,
-			(errcode(ERRCODE_UNDEFINED_OBJECT),
-			 errmsg("unrecognized protocol extension \"%s\"", name)));
+	if (strcmp(name, "report_parameters") == 0)
+	{
+		success = SetReportParameters(value);
+		if (!success)
+			ereport(WARNING,
+					(errcode(ERRCODE_INVALID_PARAMETER_VALUE),
+					 errmsg("invalid value for protocol extension \"%s\": \"%s\"",
+							name, value)));
+		current_value = GetReportParameters();
+	}
+	else
+	{
+		ereport(WARNING,
+				(errcode(ERRCODE_UNDEFINED_OBJECT),
+				 errmsg("unrecognized protocol extension \"%s\"", name)));
+		success = false;
+		current_value = "";
+	}
 
 	if (whereToSendOutput != DestRemote)
 		return;
 
 	pq_beginmessage(&buf, PqMsg_ChangeProtocolExtensionComplete);
 	pq_sendstring(&buf, name);
-	pq_sendstring(&buf, "");
-	pq_sendbyte(&buf, 'E');
+	pq_sendstring(&buf, current_value);
+	pq_sendbyte(&buf, success ? 'S' : 'E');
 	pq_endmessage(&buf);
 }
 

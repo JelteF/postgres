@@ -337,8 +337,18 @@
 
      <tbody>
       <row>
-       <entry namest="last" align="center" valign="middle">
-        <emphasis>(No supported protocol extensions are currently defined.)</emphasis>
+       <entry><literal>_pq_.report_parameters</literal></entry>
+       <entry>A comma-separated list of run-time parameter names</entry>
+       <entry>PostgreSQL 20 and later</entry>
+       <entry>
+        The server sends ParameterStatus messages for the parameters in this
+        list, in addition to the ones it always reports. When a parameter is
+        added to the list, the server reports its current value before the
+        next ReadyForQuery. Names of parameters that don't exist on the
+        server, or that only superusers can see, are left out of the list.
+        The default is an empty list. If the list cannot be parsed in the
+        StartupMessage, the server refuses the connection. This extension
+        can be changed using ChangeProtocolExtension.
        </entry>
       </row>
      </tbody>
@@ -1526,8 +1536,11 @@ SELCT 1/0;<!-- this typo is intentional -->
    </para>
 
    <para>
-    At present there is a hard-wired set of parameters for which
-    ParameterStatus will be generated.  They are:
+    There is a hard-wired set of parameters for which ParameterStatus will
+    always be generated. A client can ask for additional parameters to be
+    reported using the <literal>_pq_.report_parameters</literal>
+    <link linkend="protocol-extensions">protocol extension</link>.
+    The hard-wired parameters are:
     <simplelist type="vert" columns="2">
      <member><varname>application_name</varname></member>
      <member><varname>client_encoding</varname></member>

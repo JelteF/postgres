@@ -213,3 +213,4 @@ appendPQExpBufferVA       210
 PQgetThreadLock           211
 PQchangeProtocolExtension 212
 PQsendChangeProtocolExtension 213
+PQreportParameters        214

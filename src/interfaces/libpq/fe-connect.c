@@ -342,6 +342,10 @@ static const internalPQconninfoOption PQconninfoOptions[] = {
 		"Max-Protocol-Version", "", 6,	/* sizeof("latest") = 6 */
 	offsetof(struct pg_conn, max_protocol_version)},
 
+	{"report_parameters", NULL, NULL, NULL,
+		"Report-Parameters", "", 40,
+	offsetof(struct pg_conn, report_parameters)},
+
 	{"ssl_min_protocol_version", "PGSSLMINPROTOCOLVERSION", "TLSv1.2", NULL,
 		"SSL-Minimum-Protocol-Version", "", 8,	/* sizeof("TLSv1.x") == 8 */
 	offsetof(struct pg_conn, ssl_min_protocol_version)},
@@ -687,6 +691,8 @@ pqDropServerData(PGconn *conn)
 	conn->in_hot_standby = PG_BOOL_UNKNOWN;
 	conn->scram_sha_256_iterations = SCRAM_SHA_256_DEFAULT_ITERATIONS;
 	conn->sversion = 0;
+	free(conn->server_report_parameters);
+	conn->server_report_parameters = NULL;
 
 	/* Drop large-object lookup data */
 	free(conn->lobjfuncs);
@@ -2148,9 +2154,11 @@ pqConnectOptions2(PGconn *conn)
 		 * To not break connecting to older servers/poolers that do not yet
 		 * support NegotiateProtocolVersion, default to the 3.0 protocol at
 		 * least for a while longer. Except when min_protocol_version is set
-		 * to something larger, then we might as well default to the latest.
+		 * to something larger, or when a protocol extension is requested,
+		 * then we might as well default to the latest.
 		 */
-		if (conn->min_pversion > PG_PROTOCOL(3, 0))
+		if (conn->min_pversion > PG_PROTOCOL(3, 0) ||
+			conn->report_parameters != NULL)
 			conn->max_pversion = PG_PROTOCOL_LATEST;
 		else
 			conn->max_pversion = PG_PROTOCOL(3, 0);
@@ -5130,6 +5138,7 @@ freePGconn(PGconn *conn)
 	free(conn->gssdelegation);
 	free(conn->min_protocol_version);
 	free(conn->max_protocol_version);
+	free(conn->report_parameters);
 	free(conn->ssl_min_protocol_version);
 	free(conn->ssl_max_protocol_version);
 	free(conn->target_session_attrs);

@@ -72,6 +72,8 @@ extern "C"
 /* Features added in PostgreSQL v20: */
 /* Indicates presence of PQchangeProtocolExtension */
 #define LIBPQ_HAS_CHANGE_PROTOCOL_EXTENSION 1
+/* Indicates presence of PQreportParameters and report_parameters */
+#define LIBPQ_HAS_REPORT_PARAMETERS 1
 
 /*
  * Option flags for PQcopyResult
@@ -639,7 +641,8 @@ extern PGresult *PQclosePortal(PGconn *conn, const char *portal);
 extern int	PQsendClosePrepared(PGconn *conn, const char *stmt);
 extern int	PQsendClosePortal(PGconn *conn, const char *portal);
 
-/* Change protocol extensions */
+/* Protocol extensions */
+extern const char *PQreportParameters(const PGconn *conn);
 extern PGresult *PQchangeProtocolExtension(PGconn *conn, const char *name,
 										   const char *value);
 extern int	PQsendChangeProtocolExtension(PGconn *conn, const char *name,

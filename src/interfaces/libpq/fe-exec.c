@@ -3479,6 +3479,19 @@ PQsendFlushRequest(PGconn *conn)
 }
 
 /*
+ * PQreportParameters
+ *		Returns the value of the report_parameters protocol extension that is
+ *		in effect on the server, or NULL if the server doesn't support it.
+ */
+const char *
+PQreportParameters(const PGconn *conn)
+{
+	if (!conn)
+		return NULL;
+	return conn->server_report_parameters;
+}
+
+/*
  * PQchangeProtocolExtension
  *		Change the value of a protocol extension on the server, and wait for
  *		the result.

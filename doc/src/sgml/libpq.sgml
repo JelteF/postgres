@@ -2234,6 +2234,33 @@ postgresql://%2Fvar%2Flib%2Fpostgresql/dbname
       </listitem>
      </varlistentry>
 
+     <varlistentry id="libpq-connect-report-parameters" xreflabel="report_parameters">
+      <term><literal>report_parameters</literal></term>
+      <listitem>
+       <para>
+        Specifies a comma-separated list of run-time parameters that the
+        server should report to the client, in addition to the ones it always
+        reports. Their values can be retrieved using
+        <xref linkend="libpq-PQparameterStatus"/>. This sets the
+        <literal>_pq_.report_parameters</literal>
+        <link linkend="protocol-extensions">protocol extension</link>, which
+        requires protocol version <literal>3.2</literal> and a server that
+        supports it. Setting this makes libpq default to the latest protocol
+        version, unless <xref linkend="libpq-connect-max-protocol-version"/>
+        is set.
+       </para>
+
+       <para>
+        When connecting with protocol version <literal>3.2</literal>, libpq
+        always requests this protocol extension, with an empty list if this
+        option is not set. That way it can be changed later on using
+        <xref linkend="libpq-PQchangeProtocolExtension"/>.
+        Use <xref linkend="libpq-PQreportParameters"/> to find out which
+        parameters the server reports.
+       </para>
+      </listitem>
+     </varlistentry>
+
      <varlistentry id="libpq-connect-krbsrvname" xreflabel="krbsrvname">
       <term><literal>krbsrvname</literal></term>
       <listitem>
@@ -7121,6 +7148,34 @@ typedef struct pgNotify
   </para>
 
   <variablelist>
+   <varlistentry id="libpq-PQreportParameters">
+    <term><function>PQreportParameters</function><indexterm><primary>PQreportParameters</primary></indexterm></term>
+
+    <listitem>
+     <para>
+      Returns the value of the <literal>_pq_.report_parameters</literal>
+      protocol extension that is in effect on the server.
+<synopsis>
+const char *PQreportParameters(const PGconn *conn);
+</synopsis>
+     </para>
+
+     <para>
+      Returns <symbol>NULL</symbol> if the server does not support it.
+      Right after connecting, this returns the value that was requested.
+      After a change using <xref linkend="libpq-PQchangeProtocolExtension"/>
+      it returns the list that the server sent back, which leaves out
+      parameters that the server doesn't know. The result is valid until the
+      value is changed, or the connection is closed.
+     </para>
+
+     <para>
+      The list of reported parameters can be changed using
+      <literal>PQchangeProtocolExtension(conn, "report_parameters", list)</literal>.
+     </para>
+    </listitem>
+   </varlistentry>
+
    <varlistentry id="libpq-PQchangeProtocolExtension">
     <term><function>PQchangeProtocolExtension</function><indexterm><primary>PQchangeProtocolExtension</primary></indexterm></term>
 

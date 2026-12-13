@@ -52,6 +52,7 @@
 #include "utils/guc_tables.h"
 #include "utils/memutils.h"
 #include "utils/timestamp.h"
+#include "utils/varlena.h"
 
 
 #define CONFIG_FILENAME "postgresql.conf"
@@ -229,7 +230,11 @@ static slist_head guc_stack_list;	/* list of variables that have non-NULL
 static slist_head guc_report_list;	/* list of variables that have the
 									 * GUC_NEEDS_REPORT bit set in status */
 
-static bool reporting_enabled;	/* true to enable GUC_REPORT */
+static bool reporting_enabled;	/* true to enable GUC_REPORT and
+								 * GUC_REPORT_REQUESTED */
+
+/* normalized value of the _pq_.report_parameters protocol extension */
+static char *report_parameters = NULL;
 
 static int	GUCNestLevel = 0;	/* 1 when in main transaction */
 
@@ -244,6 +249,17 @@ static void set_guc_source(struct config_generic *gconf, GucSource newsource);
 static void pg_timezone_abbrev_initialize(void);
 static void push_old_value(struct config_generic *gconf, GucAction action);
 static void ReportGUCOption(struct config_generic *record);
+
+/*
+ * Returns true if changes to this variable should be reported to the client,
+ * either because that's always done for it, or because the client asked for
+ * it using the report_parameters protocol extension.
+ */
+static inline bool
+guc_is_reported(const struct config_generic *conf)
+{
+	return (conf->flags & GUC_REPORT) || (conf->status & GUC_REPORT_REQUESTED);
+}
 static void set_config_sourcefile(const char *name, char *sourcefile,
 								  int sourceline);
 static void reapply_stacked_values(struct config_generic *variable,
@@ -2000,7 +2016,7 @@ ResetAllOptions(void)
 		gconf->scontext = gconf->reset_scontext;
 		gconf->srole = gconf->reset_srole;
 
-		if ((gconf->flags & GUC_REPORT) && !(gconf->status & GUC_NEEDS_REPORT))
+		if (guc_is_reported(gconf) && !(gconf->status & GUC_NEEDS_REPORT))
 		{
 			gconf->status |= GUC_NEEDS_REPORT;
 			slist_push_head(&guc_report_list, &gconf->report_link);
@@ -2432,7 +2448,7 @@ AtEOXact_GUC(bool isCommit, int nestLevel)
 			pfree(stack);
 
 			/* Report new value if we changed it */
-			if (changed && (gconf->flags & GUC_REPORT) &&
+			if (changed && guc_is_reported(gconf) &&
 				!(gconf->status & GUC_NEEDS_REPORT))
 			{
 				gconf->status |= GUC_NEEDS_REPORT;
@@ -2482,7 +2498,7 @@ BeginReportingGUCOptions(void)
 	{
 		struct config_generic *conf = hentry->gucvar;
 
-		if (conf->flags & GUC_REPORT)
+		if (guc_is_reported(conf))
 			ReportGUCOption(conf);
 	}
 }
@@ -2525,11 +2541,120 @@ ReportChangedGUCOptions(void)
 		struct config_generic *conf = slist_container(struct config_generic,
 													  report_link, iter.cur);
 
-		Assert((conf->flags & GUC_REPORT) && (conf->status & GUC_NEEDS_REPORT));
-		ReportGUCOption(conf);
+		Assert(conf->status & GUC_NEEDS_REPORT);
+
+		/*
+		 * The variable might have been removed from report_parameters after
+		 * it was queued for reporting.
+		 */
+		if (guc_is_reported(conf))
+			ReportGUCOption(conf);
 		conf->status &= ~GUC_NEEDS_REPORT;
 		slist_delete_current(&iter);
 	}
+}
+
+/*
+ * Applies a new value for the _pq_.report_parameters protocol extension.
+ *
+ * The value is a comma-separated list of variables whose values should be
+ * reported to the client using ParameterStatus messages, in addition to the
+ * ones marked GUC_REPORT. Returns false if the list could not be parsed, in
+ * which case nothing is changed.
+ *
+ * Unknown variables are left out instead of rejecting the whole list. A
+ * client cannot know beforehand which variables exist on the server, e.g.
+ * because those depend on the loaded extensions, so it's more useful to
+ * report the ones that do exist. GetReportParameters returns the resulting
+ * list, so the client can find out which ones are reported.
+ */
+bool
+SetReportParameters(const char *value)
+{
+	char	   *rawstring = pstrdup(value);
+	List	   *names;
+	List	   *confs = NIL;
+	StringInfoData normalized;
+	char	   *new_value;
+	HASH_SEQ_STATUS status;
+	GUCHashEntry *hentry;
+
+	if (!SplitIdentifierString(rawstring, ',', &names))
+		return false;
+
+	initStringInfo(&normalized);
+	foreach_ptr(char, name, names)
+	{
+		struct config_generic *conf = find_option(name, false, true, ERROR);
+
+		/*
+		 * Variables that only superusers can see are never reported. Checking
+		 * whether the user is allowed to see them requires catalog access,
+		 * which isn't possible in all the places this is called from.
+		 */
+		if (!conf || (conf->flags & GUC_SUPERUSER_ONLY) ||
+			list_member_ptr(confs, conf))
+			continue;
+
+		confs = lappend(confs, conf);
+		if (normalized.len > 0)
+			appendStringInfoChar(&normalized, ',');
+		appendStringInfoString(&normalized, quote_identifier(conf->name));
+	}
+
+	/* Allocate this before changing anything, in case we run out of memory */
+	new_value = guc_strdup(ERROR, normalized.data);
+
+	/* Stop reporting the variables that are no longer in the list */
+	hash_seq_init(&status, guc_hashtab);
+	while ((hentry = (GUCHashEntry *) hash_seq_search(&status)) != NULL)
+	{
+		struct config_generic *conf = hentry->gucvar;
+
+		if ((conf->status & GUC_REPORT_REQUESTED) &&
+			!list_member_ptr(confs, conf))
+			conf->status &= ~GUC_REPORT_REQUESTED;
+	}
+
+	/*
+	 * Start reporting the newly added variables. The client doesn't know
+	 * their current value yet, so we send it even if we reported it before.
+	 */
+	foreach_ptr(struct config_generic, conf, confs)
+	{
+		if (conf->status & GUC_REPORT_REQUESTED)
+			continue;
+
+		conf->status |= GUC_REPORT_REQUESTED;
+		if (conf->flags & GUC_REPORT)
+			continue;
+
+		guc_free(conf->last_reported);
+		conf->last_reported = NULL;
+		if (!(conf->status & GUC_NEEDS_REPORT))
+		{
+			conf->status |= GUC_NEEDS_REPORT;
+			slist_push_head(&guc_report_list, &conf->report_link);
+		}
+	}
+
+	guc_free(report_parameters);
+	report_parameters = new_value;
+
+	list_free(confs);
+	list_free(names);
+	pfree(normalized.data);
+	pfree(rawstring);
+	return true;
+}
+
+/*
+ * Returns the current value of the _pq_.report_parameters protocol extension.
+ */
+const char *
+GetReportParameters(void)
+{
+	return report_parameters ? report_parameters : "";
 }
 
 /*
@@ -4204,7 +4329,7 @@ set_config_with_handle(const char *name, config_handle *handle,
 			}
 	}
 
-	if (changeVal && (record->flags & GUC_REPORT) &&
+	if (changeVal && guc_is_reported(record) &&
 		!(record->status & GUC_NEEDS_REPORT))
 	{
 		record->status |= GUC_NEEDS_REPORT;
