@@ -3221,6 +3221,11 @@ pqCommandQueueAdvance(PGconn *conn, bool isReadyForQuery, bool gotSync)
 	if (conn->cmd_queue_head->queryclass == PGQUERY_SIMPLE && !isReadyForQuery)
 		return;
 
+	/* ChangeProtocolExtension is also followed by ReadyForQuery */
+	if (conn->cmd_queue_head->queryclass == PGQUERY_CHANGE_PROTOCOL_EXTENSION &&
+		!isReadyForQuery)
+		return;
+
 	/*
 	 * If we're waiting for a SYNC, don't advance the queue until we get one.
 	 */
@@ -3471,6 +3476,82 @@ PQsendFlushRequest(PGconn *conn)
 		return 0;
 
 	return 1;
+}
+
+/*
+ * PQchangeProtocolExtension
+ *		Change the value of a protocol extension on the server, and wait for
+ *		the result.
+ */
+PGresult *
+PQchangeProtocolExtension(PGconn *conn, const char *name, const char *value)
+{
+	if (!PQexecStart(conn))
+		return NULL;
+	if (!PQsendChangeProtocolExtension(conn, name, value))
+		return NULL;
+	return PQexecFinish(conn);
+}
+
+/*
+ * PQsendChangeProtocolExtension
+ *		Submit a request to change the value of a protocol extension on the
+ *		server, but don't wait for it to finish.
+ *
+ * Returns 1 on success and 0 on failure.
+ */
+int
+PQsendChangeProtocolExtension(PGconn *conn, const char *name, const char *value)
+{
+	PGcmdQueueEntry *entry;
+
+	if (!PQsendQueryStart(conn, true))
+		return 0;
+
+	if (!name || !value)
+	{
+		libpq_append_conn_error(conn, "protocol extension name or value is a null pointer");
+		return 0;
+	}
+
+	/*
+	 * The server responds with ReadyForQuery, just like for a simple Query.
+	 * So, like PQsendQuery, this doesn't fit into a pipeline.
+	 */
+	if (conn->pipelineStatus != PQ_PIPELINE_OFF)
+	{
+		libpq_append_conn_error(conn, "%s not allowed in pipeline mode",
+								"PQsendChangeProtocolExtension");
+		return 0;
+	}
+
+	entry = pqAllocCmdQueueEntry(conn);
+	if (entry == NULL)
+		return 0;				/* error msg already set */
+
+	if (pqPutMsgStart(PqMsg_ChangeProtocolExtension, conn) < 0 ||
+		pqPuts(name, conn) < 0 ||
+		pqPuts(value, conn) < 0 ||
+		pqPutMsgEnd(conn) < 0)
+		goto sendFailed;
+
+	entry->queryclass = PGQUERY_CHANGE_PROTOCOL_EXTENSION;
+
+	/*
+	 * Give the data a push.  In nonblock mode, don't complain if we're unable
+	 * to send it all; PQgetResult() will do any additional flushing needed.
+	 */
+	if (pqFlush(conn) < 0)
+		goto sendFailed;
+
+	pqAppendCmdQueueEntry(conn, entry);
+
+	return 1;
+
+sendFailed:
+	pqRecycleCmdQueueEntry(conn, entry);
+	/* error message should be set up already */
+	return 0;
 }
 
 /* ====== accessor funcs for PGresult ======== */

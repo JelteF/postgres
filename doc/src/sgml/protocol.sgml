@@ -313,7 +313,9 @@
     prefix. Servers reject any unknown or unsupported extensions by sending a
     NegotiateProtocolVersion message containing the list of rejected parameter
     names, at which point the client may choose whether to continue with the
-    connection. <xref linkend="protocol-extensions-table"/> and
+    connection. A client can change the value of a supported extension after
+    connection start-up, see <xref linkend="protocol-flow-change-protocol-extension"/>.
+    <xref linkend="protocol-extensions-table"/> and
     <xref linkend="reserved-protocol-extensions-table"/> document the supported
     and reserved protocol extension parameters, respectively.
    </para>
@@ -1576,6 +1578,39 @@ SELCT 1/0;<!-- this typo is intentional -->
      point in the protocol.
     </para>
    </note>
+  </sect2>
+
+  <sect2 id="protocol-flow-change-protocol-extension">
+   <title>Changing Protocol Extensions</title>
+
+   <para>
+    A client can change the value of a protocol extension after the connection
+    has started by sending a ChangeProtocolExtension message. A client must
+    only do this for extensions that it requested in the StartupMessage and
+    that the server did not reject in a NegotiateProtocolVersion message,
+    because servers that do not support any protocol extensions do not
+    understand the ChangeProtocolExtension message either.
+   </para>
+
+   <para>
+    The server responds with a ChangeProtocolExtensionComplete message,
+    followed by ReadyForQuery. The ChangeProtocolExtensionComplete message
+    contains the value of the extension that is now in effect, and whether the
+    change was accepted. If the new value was rejected, the previous value
+    stays in effect. In that case the server might send a NoticeResponse
+    before the ChangeProtocolExtensionComplete message to explain the reason.
+    The server might also normalize an accepted value, so the value in
+    the response can differ from the one sent by the client.
+   </para>
+
+   <para>
+    Unlike changing a run-time parameter with <command>SET</command>, changing
+    a protocol extension is not transactional: the new value takes effect
+    immediately, and stays in effect when the current transaction is rolled
+    back. Rejecting a new value also does not affect the current transaction,
+    which allows changing protocol extensions while in a failed transaction
+    block.
+   </para>
   </sect2>
 
   <sect2 id="protocol-flow-canceling-requests">
@@ -4497,6 +4532,105 @@ psql "dbname=postgres replication=database" -c "IDENTIFY_SYSTEM;"
      <para>
       Before protocol version 3.2, the secret key was always 4 bytes long.
      </para>
+    </listitem>
+   </varlistentry>
+
+   <varlistentry id="protocol-message-formats-ChangeProtocolExtension">
+    <term>ChangeProtocolExtension (F)</term>
+    <listitem>
+     <variablelist>
+      <varlistentry>
+       <term>Byte1('O')</term>
+       <listitem>
+        <para>
+         Identifies the message as a request to change a protocol extension.
+        </para>
+       </listitem>
+      </varlistentry>
+
+      <varlistentry>
+       <term>Int32</term>
+       <listitem>
+        <para>
+         Length of message contents in bytes, including self.
+        </para>
+       </listitem>
+      </varlistentry>
+
+      <varlistentry>
+       <term>String</term>
+       <listitem>
+        <para>
+         The name of the protocol extension, without the
+         <literal>_pq_.</literal> prefix.
+        </para>
+       </listitem>
+      </varlistentry>
+
+      <varlistentry>
+       <term>String</term>
+       <listitem>
+        <para>
+         The new value of the protocol extension.
+        </para>
+       </listitem>
+      </varlistentry>
+     </variablelist>
+    </listitem>
+   </varlistentry>
+
+   <varlistentry id="protocol-message-formats-ChangeProtocolExtensionComplete">
+    <term>ChangeProtocolExtensionComplete (B)</term>
+    <listitem>
+     <variablelist>
+      <varlistentry>
+       <term>Byte1('O')</term>
+       <listitem>
+        <para>
+         Identifies the message as a response to a ChangeProtocolExtension
+         message.
+        </para>
+       </listitem>
+      </varlistentry>
+
+      <varlistentry>
+       <term>Int32</term>
+       <listitem>
+        <para>
+         Length of message contents in bytes, including self.
+        </para>
+       </listitem>
+      </varlistentry>
+
+      <varlistentry>
+       <term>String</term>
+       <listitem>
+        <para>
+         The name of the protocol extension, without the
+         <literal>_pq_.</literal> prefix.
+        </para>
+       </listitem>
+      </varlistentry>
+
+      <varlistentry>
+       <term>String</term>
+       <listitem>
+        <para>
+         The value of the protocol extension that is now in effect.
+        </para>
+       </listitem>
+      </varlistentry>
+
+      <varlistentry>
+       <term>Byte1</term>
+       <listitem>
+        <para>
+         <literal>S</literal> if the new value was accepted, or
+         <literal>E</literal> if it was rejected.
+        </para>
+       </listitem>
+      </varlistentry>
+     </variablelist>
     </listitem>
    </varlistentry>
 

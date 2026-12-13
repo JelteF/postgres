@@ -612,6 +612,23 @@ pqTraceOutput_CopyBothResponse(FILE *f, const char *message, int *cursor, int le
 }
 
 static void
+pqTraceOutput_ChangeProtocolExtension(FILE *f, const char *message, int *cursor)
+{
+	fprintf(f, "ChangeProtocolExtension\t");
+	pqTraceOutputString(f, message, cursor, false);
+	pqTraceOutputString(f, message, cursor, false);
+}
+
+static void
+pqTraceOutput_ChangeProtocolExtensionComplete(FILE *f, const char *message, int *cursor)
+{
+	fprintf(f, "ChangeProtocolExtensionComplete\t");
+	pqTraceOutputString(f, message, cursor, false);
+	pqTraceOutputString(f, message, cursor, false);
+	pqTraceOutputByte1(f, message, cursor);
+}
+
+static void
 pqTraceOutput_ReadyForQuery(FILE *f, const char *message, int *cursor)
 {
 	fprintf(f, "ReadyForQuery\t");
@@ -803,6 +820,18 @@ pqTraceOutputMessage(PGconn *conn, const char *message, bool toServer)
 			break;
 		case PqMsg_NegotiateProtocolVersion:
 			pqTraceOutput_NegotiateProtocolVersion(conn->Pfdebug, message, &logCursor);
+			break;
+		case PqMsg_ChangeProtocolExtension:
+
+			/*
+			 * ChangeProtocolExtension(F) and
+			 * ChangeProtocolExtensionComplete(B) use the same identifier.
+			 */
+			Assert(PqMsg_ChangeProtocolExtension == PqMsg_ChangeProtocolExtensionComplete);
+			if (toServer)
+				pqTraceOutput_ChangeProtocolExtension(conn->Pfdebug, message, &logCursor);
+			else
+				pqTraceOutput_ChangeProtocolExtensionComplete(conn->Pfdebug, message, &logCursor);
 			break;
 		case PqMsg_FunctionCallResponse:
 			pqTraceOutput_FunctionCallResponse(conn->Pfdebug, message, &logCursor);

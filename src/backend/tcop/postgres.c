@@ -182,6 +182,7 @@ static int	interactive_getc(void);
 static int	SocketBackend(StringInfo inBuf);
 static int	ReadCommand(StringInfo inBuf);
 static void forbidden_in_wal_sender(char firstchar);
+static void exec_change_protocol_extension(StringInfo msg);
 static bool check_log_statement(List *stmt_list);
 static char *truncate_query_log(const char *query);
 static int	errdetail_execute(List *raw_parsetree_list);
@@ -414,6 +415,11 @@ SocketBackend(StringInfo inBuf)
 			break;
 
 		case PqMsg_FunctionCall:
+			maxmsglen = PQ_LARGE_MESSAGE_LIMIT;
+			doing_extended_query_message = false;
+			break;
+
+		case PqMsg_ChangeProtocolExtension:
 			maxmsglen = PQ_LARGE_MESSAGE_LIMIT;
 			doing_extended_query_message = false;
 			break;
@@ -1033,6 +1039,42 @@ pg_plan_queries(List *querytrees, const char *query_string, int cursorOptions,
 	return stmt_list;
 }
 
+
+/*
+ * exec_change_protocol_extension
+ *
+ * Process a ChangeProtocolExtension message.
+ *
+ * We always respond with a ChangeProtocolExtensionComplete message, which
+ * contains the value that is in effect afterwards. A rejected change is not
+ * reported as an ERROR, because protocol extensions are not transactional,
+ * and changing one should not abort the transaction that the client has
+ * open. Instead we send a WARNING that explains why it was rejected.
+ */
+static void
+exec_change_protocol_extension(StringInfo msg)
+{
+	const char *name;
+	StringInfoData buf;
+
+	name = pq_getmsgstring(msg);
+	(void) pq_getmsgstring(msg);	/* the new value */
+	pq_getmsgend(msg);
+
+	/* There are no protocol extensions that can be changed yet */
+	ereport(WARNING,
+			(errcode(ERRCODE_UNDEFINED_OBJECT),
+			 errmsg("unrecognized protocol extension \"%s\"", name)));
+
+	if (whereToSendOutput != DestRemote)
+		return;
+
+	pq_beginmessage(&buf, PqMsg_ChangeProtocolExtensionComplete);
+	pq_sendstring(&buf, name);
+	pq_sendstring(&buf, "");
+	pq_sendbyte(&buf, 'E');
+	pq_endmessage(&buf);
+}
 
 /*
  * exec_simple_query
@@ -5159,6 +5201,19 @@ PostgresMain(const char *dbname, const char *username)
 				EndImplicitTransactionBlock();
 				finish_xact_command();
 				valgrind_report_error_query("SYNC message");
+				send_ready_for_query = true;
+				break;
+
+			case PqMsg_ChangeProtocolExtension:
+
+				/*
+				 * Like a simple Query, this is followed by ReadyForQuery.
+				 * That way, clients and poolers can handle it as a
+				 * self-contained request and response. Unlike a Query, it
+				 * doesn't start or end a transaction.
+				 */
+				exec_change_protocol_extension(&input_message);
+				valgrind_report_error_query("ChangeProtocolExtension message");
 				send_ready_for_query = true;
 				break;
 

@@ -1489,6 +1489,59 @@ test_protocol_version(PGconn *conn)
 	PQconninfoFree(opts);
 }
 
+/*
+ * Test the ChangeProtocolExtension message. The server rejects changes to
+ * protocol extensions it doesn't know, without affecting the transaction.
+ */
+static void
+test_change_protocol_extension(PGconn *conn)
+{
+	PGresult   *res;
+
+	fprintf(stderr, "change protocol extension...");
+
+	res = PQchangeProtocolExtension(conn, "nonexistent", "value");
+	if (PQresultStatus(res) != PGRES_FATAL_ERROR)
+		pg_fatal("expected changing an unknown protocol extension to fail, got %s",
+				 PQresStatus(PQresultStatus(res)));
+	if (strstr(PQerrorMessage(conn), "server rejected") == NULL)
+		pg_fatal("unexpected error message: %s", PQerrorMessage(conn));
+	PQclear(res);
+	if (PQtransactionStatus(conn) != PQTRANS_IDLE)
+		pg_fatal("expected transaction to be idle");
+
+	/* A failed transaction stays failed, but is not affected otherwise */
+	res = PQexec(conn, "BEGIN");
+	if (PQresultStatus(res) != PGRES_COMMAND_OK)
+		pg_fatal("BEGIN failed: %s", PQerrorMessage(conn));
+	PQclear(res);
+	res = PQexec(conn, "SELECT 1/0");
+	if (PQresultStatus(res) != PGRES_FATAL_ERROR)
+		pg_fatal("expected division by zero to fail");
+	PQclear(res);
+	res = PQchangeProtocolExtension(conn, "nonexistent", "value");
+	if (PQresultStatus(res) != PGRES_FATAL_ERROR)
+		pg_fatal("expected changing an unknown protocol extension to fail, got %s",
+				 PQresStatus(PQresultStatus(res)));
+	PQclear(res);
+	if (PQtransactionStatus(conn) != PQTRANS_INERROR)
+		pg_fatal("expected transaction to still be in failed state");
+	res = PQexec(conn, "ROLLBACK");
+	if (PQresultStatus(res) != PGRES_COMMAND_OK)
+		pg_fatal("ROLLBACK failed: %s", PQerrorMessage(conn));
+	PQclear(res);
+
+	/* Not allowed in pipeline mode */
+	if (PQenterPipelineMode(conn) != 1)
+		pg_fatal("failed to enter pipeline mode: %s", PQerrorMessage(conn));
+	if (PQsendChangeProtocolExtension(conn, "nonexistent", "value") != 0)
+		pg_fatal("PQsendChangeProtocolExtension should fail in pipeline mode");
+	if (PQexitPipelineMode(conn) != 1)
+		pg_fatal("failed to exit pipeline mode: %s", PQerrorMessage(conn));
+
+	fprintf(stderr, "ok\n");
+}
+
 /* Notice processor: print notices, and count how many we got */
 static void
 notice_processor(void *arg, const char *message)
@@ -2163,6 +2216,7 @@ static void
 print_test_list(void)
 {
 	printf("cancel\n");
+	printf("change_protocol_extension\n");
 	printf("describe_fetch\n");
 	printf("disallowed_in_pipeline\n");
 	printf("multi_pipelines\n");
@@ -2270,6 +2324,8 @@ main(int argc, char **argv)
 
 	if (strcmp(testname, "cancel") == 0)
 		test_cancel(conn);
+	else if (strcmp(testname, "change_protocol_extension") == 0)
+		test_change_protocol_extension(conn);
 	else if (strcmp(testname, "describe_fetch") == 0)
 		test_describe_fetch(conn);
 	else if (strcmp(testname, "disallowed_in_pipeline") == 0)

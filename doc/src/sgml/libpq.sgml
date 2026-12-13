@@ -7108,6 +7108,71 @@ typedef struct pgNotify
 
  </sect1>
 
+ <sect1 id="libpq-protocol-extensions">
+  <title>Changing Protocol Extensions</title>
+
+  <para>
+   <link linkend="protocol-extensions">Protocol extensions</link> change the
+   behavior of the protocol for a single connection. The value of a protocol
+   extension can be changed after the connection has been established. Unlike
+   run-time parameters that are changed using <command>SET</command>, changes
+   to protocol extensions are not transactional, and they can also be made
+   while in a failed transaction block.
+  </para>
+
+  <variablelist>
+   <varlistentry id="libpq-PQchangeProtocolExtension">
+    <term><function>PQchangeProtocolExtension</function><indexterm><primary>PQchangeProtocolExtension</primary></indexterm></term>
+
+    <listitem>
+     <para>
+      Changes the value of a protocol extension on the server, and waits for
+      the result.
+<synopsis>
+PGresult *PQchangeProtocolExtension(PGconn *conn, const char *name, const char *value);
+</synopsis>
+     </para>
+
+     <para>
+      <parameter>name</parameter> is the name of the protocol extension,
+      without the <literal>_pq_.</literal> prefix. The result has status
+      <literal>PGRES_COMMAND_OK</literal> if the server accepted the new
+      value. If the server rejected it, the result has status
+      <literal>PGRES_FATAL_ERROR</literal> and the previous value stays in
+      effect. This function cannot be used in pipeline mode.
+     </para>
+
+     <para>
+      This must only be used for protocol extensions that the server
+      supports, because servers that don't support any protocol extensions
+      don't understand the request either.
+     </para>
+    </listitem>
+   </varlistentry>
+
+   <varlistentry id="libpq-PQsendChangeProtocolExtension">
+    <term><function>PQsendChangeProtocolExtension</function><indexterm><primary>PQsendChangeProtocolExtension</primary></indexterm></term>
+
+    <listitem>
+     <para>
+      Submits a request to change the value of a protocol extension on the
+      server, without waiting for the result.
+<synopsis>
+int PQsendChangeProtocolExtension(PGconn *conn, const char *name, const char *value);
+</synopsis>
+     </para>
+
+     <para>
+      This is an asynchronous version of
+      <xref linkend="libpq-PQchangeProtocolExtension"/>: it returns 1 if it
+      was able to dispatch the request, and 0 if not. After a successful
+      call, call <xref linkend="libpq-PQgetResult"/> to obtain the result.
+     </para>
+    </listitem>
+   </varlistentry>
+  </variablelist>
+ </sect1>
+
  <sect1 id="libpq-copy">
   <title>Functions Associated with the <command>COPY</command> Command</title>
 

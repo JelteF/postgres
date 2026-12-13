@@ -1,0 +1,18 @@
+F	22	ChangeProtocolExtension	 "nonexistent" "value"
+B	NN	NoticeResponse	 S "WARNING" V "WARNING" C "42704" M "unrecognized protocol extension "nonexistent"" F "SSSS" L "SSSS" R "SSSS" \x00
+B	18	ChangeProtocolExtensionComplete	 "nonexistent" "" E
+B	5	ReadyForQuery	 I
+F	10	Query	 "BEGIN"
+B	10	CommandComplete	 "BEGIN"
+B	5	ReadyForQuery	 T
+F	15	Query	 "SELECT 1/0"
+B	NN	ErrorResponse	 S "ERROR" V "ERROR" C "22012" M "division by zero" F "SSSS" L "SSSS" R "SSSS" \x00
+B	5	ReadyForQuery	 E
+F	22	ChangeProtocolExtension	 "nonexistent" "value"
+B	NN	NoticeResponse	 S "WARNING" V "WARNING" C "42704" M "unrecognized protocol extension "nonexistent"" F "SSSS" L "SSSS" R "SSSS" \x00
+B	18	ChangeProtocolExtensionComplete	 "nonexistent" "" E
+B	5	ReadyForQuery	 E
+F	13	Query	 "ROLLBACK"
+B	13	CommandComplete	 "ROLLBACK"
+B	5	ReadyForQuery	 I
+F	4	Terminate
