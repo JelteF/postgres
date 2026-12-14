@@ -324,7 +324,8 @@ typedef enum
 	PGQUERY_PREPARE,			/* Parse only (PQprepare) */
 	PGQUERY_DESCRIBE,			/* Describe Statement or Portal */
 	PGQUERY_SYNC,				/* Sync (at end of a pipeline) */
-	PGQUERY_CLOSE				/* Close Statement or Portal */
+	PGQUERY_CLOSE,				/* Close Statement or Portal */
+	PGQUERY_CHANGE_PROTOCOL_EXTENSION,	/* ChangeProtocolExtension */
 } PGQueryClass;
 
 
@@ -513,6 +514,7 @@ struct pg_conn
 	bool		write_failed;	/* have we had a write failure on sock? */
 	char	   *write_err_msg;	/* write error message, or NULL if OOM */
 	bool		goaway_received;	/* true if server sent GoAway message */
+	bool		goaway_negotiated;	/* server supports _pq_.goaway */
 
 	bool		auth_required;	/* require an authentication challenge from
 								 * the server? */

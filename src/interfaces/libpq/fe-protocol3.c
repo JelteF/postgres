@@ -60,6 +60,7 @@ static void reportErrorPosition(PQExpBuffer msg, const char *query,
 								int loc, int encoding);
 static size_t build_startup_packet(const PGconn *conn, char *packet,
 								   const PQEnvironmentOption *options);
+static int	getChangeProtocolExtensionComplete(PGconn *conn);
 
 
 /*
@@ -309,6 +310,11 @@ pqParseInput3(PGconn *conn)
 				case PqMsg_ParameterStatus:
 					if (getParameterStatus(conn))
 						return;
+					break;
+				case PqMsg_ChangeProtocolExtensionComplete:
+					if (getChangeProtocolExtensionComplete(conn))
+						return;
+					conn->asyncStatus = PGASYNC_READY;
 					break;
 				case PqMsg_BackendKeyData:
 
@@ -1538,6 +1544,7 @@ pqGetNegotiateProtocolVersion3(PGconn *conn)
 			 * Server doesn't support GoAway, that's fine. It will simply
 			 * never send the message.
 			 */
+			conn->goaway_negotiated = false;
 			continue;
 		}
 
@@ -1587,6 +1594,52 @@ getParameterStatus(PGconn *conn)
 		handleFatalError(conn);
 	}
 	termPQExpBuffer(&valueBuf);
+	return 0;
+}
+
+/*
+ * parseInput subroutine to read a ChangeProtocolExtensionComplete message.
+ * Entry: 'O' message type and length have already been consumed.
+ * Exit: returns 0 if successfully consumed message.
+ *		 returns EOF if not enough data.
+ */
+static int
+getChangeProtocolExtensionComplete(PGconn *conn)
+{
+	PQExpBufferData valueBuf;
+	char		status;
+
+	if (pqGets(&conn->workBuffer, conn))
+		return EOF;
+	/* We don't track the value of any protocol extensions yet */
+	initPQExpBuffer(&valueBuf);
+	if (pqGets(&valueBuf, conn) || pqGetc(&status, conn))
+	{
+		termPQExpBuffer(&valueBuf);
+		return EOF;
+	}
+	termPQExpBuffer(&valueBuf);
+
+	if (status == 'S')
+	{
+		if (!pgHavePendingResult(conn))
+		{
+			conn->result = PQmakeEmptyPGresult(conn, PGRES_COMMAND_OK);
+			if (!conn->result)
+			{
+				libpq_append_conn_error(conn, "out of memory");
+				pqSaveErrorResult(conn);
+			}
+		}
+	}
+	else
+	{
+		/* The server sends a WARNING before this, to explain why */
+		libpq_append_conn_error(conn, "server rejected the new value for protocol extension \"%s\"",
+								conn->workBuffer.data);
+		pqSaveErrorResult(conn);
+	}
+
 	return 0;
 }
 
@@ -2461,6 +2514,12 @@ pqBuildStartupPacket3(PGconn *conn, int *packetlen,
 
 	len = build_startup_packet(conn, startpacket, options);
 	Assert(*packetlen == len);
+
+	/*
+	 * Assume the server supports the protocol extensions we request, until it
+	 * tells us otherwise in a NegotiateProtocolVersion message.
+	 */
+	conn->goaway_negotiated = conn->pversion >= PG_PROTOCOL(3, 2);
 
 	return startpacket;
 }

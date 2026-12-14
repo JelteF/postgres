@@ -71,6 +71,10 @@ extern "C"
 /* Indicates presence of PQgoAwayReceived */
 #define LIBPQ_HAS_GOAWAY 1
 
+/* Features added in PostgreSQL v20: */
+/* Indicates presence of PQchangeProtocolExtension */
+#define LIBPQ_HAS_CHANGE_PROTOCOL_EXTENSION 1
+
 /*
  * Option flags for PQcopyResult
  */
@@ -637,6 +641,12 @@ extern PGresult *PQclosePrepared(PGconn *conn, const char *stmt);
 extern PGresult *PQclosePortal(PGconn *conn, const char *portal);
 extern int	PQsendClosePrepared(PGconn *conn, const char *stmt);
 extern int	PQsendClosePortal(PGconn *conn, const char *portal);
+
+/* Change protocol extensions */
+extern PGresult *PQchangeProtocolExtension(PGconn *conn, const char *name,
+										   const char *value);
+extern int	PQsendChangeProtocolExtension(PGconn *conn, const char *name,
+										  const char *value);
 
 /* Delete a PGresult */
 extern void PQclear(PGresult *res);

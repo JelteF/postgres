@@ -839,14 +839,18 @@ retry:
 				 */
 				if (strcmp(nameptr, "_pq_.goaway") == 0)
 				{
-					/* Client wants to receive GoAway messages. */
-					if (strcmp(valptr, "1") != 0)
+					/*
+					 * Requesting it with "0" lets a client turn GoAway
+					 * messages on later, using ChangeProtocolExtension.
+					 */
+					if (strcmp(valptr, "0") != 0 && strcmp(valptr, "1") != 0)
 						ereport(FATAL,
 								(errcode(ERRCODE_PROTOCOL_VIOLATION),
 								 errmsg("invalid value for protocol option \"%s\": \"%s\"",
 										nameptr, valptr),
-								 errhint("Valid values are: \"1\".")));
+								 errhint("Valid values are: \"0\", \"1\".")));
 					port->goaway_negotiated = true;
+					port->goaway_enabled = strcmp(valptr, "1") == 0;
 				}
 				else
 				{

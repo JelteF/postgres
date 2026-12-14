@@ -205,7 +205,8 @@ typedef struct Port
 	/*
 	 * Protocol extensions.
 	 */
-	bool		goaway_negotiated;	/* client supports GoAway message */
+	bool		goaway_negotiated;	/* client requested _pq_.goaway */
+	bool		goaway_enabled; /* client currently wants GoAway messages */
 
 	/*
 	 * SSL structures.

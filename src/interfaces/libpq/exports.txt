@@ -212,3 +212,5 @@ PQfullProtocolVersion     209
 appendPQExpBufferVA       210
 PQgetThreadLock           211
 PQgoAwayReceived          212
+PQchangeProtocolExtension 213
+PQsendChangeProtocolExtension 214
