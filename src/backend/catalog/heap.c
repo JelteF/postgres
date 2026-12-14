@@ -73,6 +73,7 @@
 #include "utils/array.h"
 #include "utils/builtins.h"
 #include "utils/fmgroids.h"
+#include "utils/hsearch.h"
 #include "utils/inval.h"
 #include "utils/lsyscache.h"
 #include "utils/pg_lsn.h"
@@ -4117,8 +4118,10 @@ List *
 heap_truncate_find_FKs(List *relationIds)
 {
 	List	   *result = NIL;
-	List	   *oids;
+	HTAB	   *input = hashset_make(Oid, "truncated rels", 32);
+	HTAB	   *oids = hashset_make(Oid, "referenced rels", 32);
 	List	   *parent_cons;
+	HTAB	   *parent_cons_seen;
 	ListCell   *cell;
 	ScanKeyData key;
 	Relation	fkeyRel;
@@ -4126,7 +4129,11 @@ heap_truncate_find_FKs(List *relationIds)
 	HeapTuple	tuple;
 	bool		restart;
 
-	oids = list_copy(relationIds);
+	foreach_oid(relid, relationIds)
+	{
+		hashset_insert(input, &relid);
+		hashset_insert(oids, &relid);
+	}
 
 	/*
 	 * Must scan pg_constraint.  It is a seqscan although confrelid is
@@ -4138,6 +4145,7 @@ heap_truncate_find_FKs(List *relationIds)
 restart:
 	restart = false;
 	parent_cons = NIL;
+	parent_cons_seen = hashset_make(Oid, "parent constraints", 32);
 
 	fkeyScan = systable_beginscan(fkeyRel, InvalidOid, false,
 								  NULL, 0, NULL);
@@ -4151,7 +4159,7 @@ restart:
 			continue;
 
 		/* Not referencing one of our list of tables */
-		if (!list_member_oid(oids, con->confrelid))
+		if (!hash_contains(oids, &con->confrelid))
 			continue;
 
 		/*
@@ -4161,14 +4169,14 @@ restart:
 		 * look for all possible relations referencing the partitioned table.
 		 */
 		if (OidIsValid(con->conparentid) &&
-			!list_member_oid(parent_cons, con->conparentid))
+			hashset_insert(parent_cons_seen, &con->conparentid))
 			parent_cons = lappend_oid(parent_cons, con->conparentid);
 
 		/*
 		 * Add referencer to result, unless present in input list.  (Don't
 		 * worry about dupes: we'll fix that below).
 		 */
-		if (!list_member_oid(relationIds, con->conrelid))
+		if (!hash_contains(input, &con->conrelid))
 			result = lappend_oid(result, con->conrelid);
 	}
 
@@ -4210,25 +4218,23 @@ restart:
 			 * conparentid.  If any oids are added to 'oids', redo the first
 			 * loop above by setting 'restart'.
 			 */
-			if (OidIsValid(con->conparentid))
-				parent_cons = list_append_unique_oid(parent_cons,
-													 con->conparentid);
-			else if (!list_member_oid(oids, con->confrelid))
-			{
-				oids = lappend_oid(oids, con->confrelid);
-				restart = true;
-			}
+			if (!OidIsValid(con->conparentid))
+				restart |= hashset_insert(oids, &con->confrelid);
+			else if (hashset_insert(parent_cons_seen, &con->conparentid))
+				parent_cons = lappend_oid(parent_cons, con->conparentid);
 		}
 
 		systable_endscan(fkeyScan);
 	}
 
 	list_free(parent_cons);
+	hash_destroy(parent_cons_seen);
 	if (restart)
 		goto restart;
 
 	table_close(fkeyRel, AccessShareLock);
-	list_free(oids);
+	hash_destroy(oids);
+	hash_destroy(input);
 
 	/* Now sort and de-duplicate the result list */
 	list_sort(result, list_oid_cmp);

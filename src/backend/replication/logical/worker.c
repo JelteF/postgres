@@ -290,6 +290,7 @@
 #include "tcop/tcopprot.h"
 #include "utils/acl.h"
 #include "utils/guc.h"
+#include "utils/hsearch.h"
 #include "utils/injection_point.h"
 #include "utils/inval.h"
 #include "utils/lsyscache.h"
@@ -3770,6 +3771,7 @@ apply_handle_truncate(StringInfo s)
 	List	   *part_rels = NIL;
 	List	   *relids = NIL;
 	List	   *relids_logged = NIL;
+	HTAB	   *relids_seen = hashset_make(Oid, "truncated relids", 32);
 	ListCell   *lc;
 	LOCKMODE	lockmode = AccessExclusiveLock;
 
@@ -3805,6 +3807,7 @@ apply_handle_truncate(StringInfo s)
 		TargetPrivilegesCheck(rel->localrel, ACL_TRUNCATE);
 		rels = lappend(rels, rel->localrel);
 		relids = lappend_oid(relids, rel->localreloid);
+		hashset_insert(relids_seen, &rel->localreloid);
 		if (RelationIsLogicallyLogged(rel->localrel))
 			relids_logged = lappend_oid(relids_logged, rel->localreloid);
 
@@ -3824,7 +3827,7 @@ apply_handle_truncate(StringInfo s)
 				Oid			childrelid = lfirst_oid(child);
 				Relation	childrel;
 
-				if (list_member_oid(relids, childrelid))
+				if (!hashset_insert(relids_seen, &childrelid))
 					continue;
 
 				/* find_all_inheritors already got lock */
