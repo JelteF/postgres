@@ -1624,6 +1624,16 @@ SELCT 1/0;<!-- this typo is intentional -->
     which allows changing protocol extensions while in a failed transaction
     block.
    </para>
+
+   <para>
+    A ChangeProtocolExtension message is meant to be sent when the server is
+    ready for a new query. If it's sent after extended-query messages without
+    a Sync in between, then the server first finishes the implicit transaction
+    that those messages started, like it would for a simple Query message. And
+    while the server is discarding messages after an error in extended-query
+    mode, a ChangeProtocolExtension message is discarded too, like any other
+    message up to the next Sync.
+   </para>
   </sect2>
 
   <sect2 id="protocol-flow-canceling-requests">

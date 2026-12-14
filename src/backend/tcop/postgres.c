@@ -5227,9 +5227,18 @@ PostgresMain(const char *dbname, const char *username)
 				 * Like a simple Query, this is followed by ReadyForQuery.
 				 * That way, clients and poolers can handle it as a
 				 * self-contained request and response. Unlike a Query, it
-				 * doesn't start or end a transaction.
+				 * doesn't start a transaction.
 				 */
 				exec_change_protocol_extension(&input_message);
+
+				/*
+				 * But if extended query messages were sent without a Sync
+				 * before this message, they started a transaction. Finish it
+				 * like a Query or FunctionCall would. Otherwise the
+				 * ReadyForQuery would tell the client that it's idle, while
+				 * that transaction is still open.
+				 */
+				finish_xact_command();
 				valgrind_report_error_query("ChangeProtocolExtension message");
 				send_ready_for_query = true;
 				break;
