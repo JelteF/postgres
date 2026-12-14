@@ -1544,6 +1544,7 @@ pqGetNegotiateProtocolVersion3(PGconn *conn)
 			 * Server doesn't support GoAway, that's fine. It will simply
 			 * never send the message.
 			 */
+			conn->goaway_negotiated = false;
 			continue;
 		}
 
@@ -2513,6 +2514,12 @@ pqBuildStartupPacket3(PGconn *conn, int *packetlen,
 
 	len = build_startup_packet(conn, startpacket, options);
 	Assert(*packetlen == len);
+
+	/*
+	 * Assume the server supports the protocol extensions we request, until it
+	 * tells us otherwise in a NegotiateProtocolVersion message.
+	 */
+	conn->goaway_negotiated = conn->pversion >= PG_PROTOCOL(3, 2);
 
 	return startpacket;
 }

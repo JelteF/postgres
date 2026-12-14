@@ -336,11 +336,16 @@
      <tbody>
       <row>
        <entry><literal>_pq_.goaway</literal></entry>
-       <entry><literal>1</literal></entry>
+       <entry><literal>0</literal> or <literal>1</literal></entry>
        <entry>PostgreSQL 20 and later</entry>
        <entry>
-        Enables the server to send
-        <link linkend="protocol-async-goaway">GoAway</link> messages.
+        When set to <literal>1</literal>, the server may send
+        <link linkend="protocol-async-goaway">GoAway</link> messages. A
+        client can request it with <literal>0</literal> to turn them on
+        later. This extension can be changed using ChangeProtocolExtension.
+        If a GoAway was requested for the session while it was set to
+        <literal>0</literal>, the server sends it once it's set to
+        <literal>1</literal>.
        </entry>
       </row>
      </tbody>
@@ -1585,7 +1590,9 @@ SELCT 1/0;<!-- this typo is intentional -->
     The server only sends GoAway to clients that requested the
     <literal>goaway</literal> protocol extension by setting
     <literal>_pq_.goaway</literal> to <literal>1</literal> in the
-    StartupMessage. Such a frontend must be prepared to receive the message
+    StartupMessage, or later on using a
+    <link linkend="protocol-flow-change-protocol-extension">ChangeProtocolExtension</link>
+    message. Such a frontend must be prepared to receive the message
     at any time after AuthenticationOk, including before the first
     ReadyForQuery and between the messages of an extended-query
     sequence. GoAway messages after the first one on a connection have no

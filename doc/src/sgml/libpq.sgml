@@ -3027,7 +3027,16 @@ int PQgoAwayReceived(PGconn *conn);
        in the startup message, which <application>libpq</application> does
        when requesting protocol version 3.2 or higher (see
        <xref linkend="libpq-connect-max-protocol-version"/>). Without that
-       this function always returns 0.
+       this function always returns 0. An application that doesn't want to
+       receive GoAway messages for a while, for instance a connection pooler
+       that doesn't want to forward them to its current client, can turn them
+       off using
+       <literal>PQchangeProtocolExtension(conn, "goaway", "0")</literal>
+       and back on using
+       <literal>PQchangeProtocolExtension(conn, "goaway", "1")</literal>
+       (see <xref linkend="libpq-PQchangeProtocolExtension"/>). A GoAway
+       that the server wanted to send in the meantime is sent once they are
+       turned back on.
       </para>
 
       <para>

@@ -2241,6 +2241,8 @@ process_result(PGconn *conn, PGresult *res, int results, int numsent)
 }
 
 
+static void test_goaway_change(PGconn *conn, PGconn *otherConn);
+
 static void
 test_goaway(PGconn *conn)
 {
@@ -2307,9 +2309,122 @@ test_goaway(PGconn *conn)
 		pg_fatal("unexpected query result after GoAway");
 	PQclear(res);
 
+	test_goaway_change(conn, otherConn);
+
 	PQfinish(otherConn);
 
 	fprintf(stderr, "ok\n");
+}
+
+static void
+change_goaway_expect(PGconn *conn, const char *value, ExecStatusType expected)
+{
+	PGresult   *res = PQchangeProtocolExtension(conn, "goaway", value);
+
+	if (PQresultStatus(res) != expected)
+		pg_fatal("changing goaway to \"%s\" returned %s, expected %s: %s",
+				 value, PQresStatus(PQresultStatus(res)),
+				 PQresStatus(expected), PQerrorMessage(conn));
+	PQclear(res);
+}
+
+/*
+ * Test turning GoAway messages off and on using ChangeProtocolExtension.
+ * This uses separate connections, because the timing of the GoAway message
+ * would make the trace of the main connection unstable.
+ */
+static void
+test_goaway_change(PGconn *conn, PGconn *otherConn)
+{
+	PGconn	   *conn2 = copy_connection(conn);
+	PGresult   *res;
+	char		query[64];
+	const char *env_wait;
+	pg_usec_time_t end_time;
+
+	change_goaway_expect(conn2, "0", PGRES_COMMAND_OK);
+
+	/* An invalid value is rejected, without affecting the connection */
+	change_goaway_expect(conn2, "2", PGRES_FATAL_ERROR);
+
+	/*
+	 * While it's turned off, a requested GoAway is not sent. The signal for
+	 * it might not have been processed yet by the time the query on conn2
+	 * finishes, so this can't prove that GoAway is suppressed. But it does
+	 * check that it is sent once turned on, also when it was requested before
+	 * that.
+	 */
+	snprintf(query, sizeof(query), "SELECT pg_goaway_backend(%d)",
+			 PQbackendPID(conn2));
+	res = PQexec(otherConn, query);
+	if (PQresultStatus(res) != PGRES_TUPLES_OK)
+		pg_fatal("pg_goaway_backend failed: %s", PQerrorMessage(otherConn));
+	PQclear(res);
+	res = PQexec(conn2, "SELECT 1");
+	if (PQresultStatus(res) != PGRES_TUPLES_OK)
+		pg_fatal("query failed: %s", PQerrorMessage(conn2));
+	PQclear(res);
+	if (PQgoAwayReceived(conn2))
+		pg_fatal("GoAway received while it was turned off");
+
+	/* When it's turned on again, the pending GoAway gets sent */
+	change_goaway_expect(conn2, "1", PGRES_COMMAND_OK);
+
+	env_wait = getenv("PG_TEST_TIMEOUT_DEFAULT");
+	if (env_wait == NULL)
+		env_wait = "180";
+	end_time = PQgetCurrentTimeUSec() + atoi(env_wait) * (pg_usec_time_t) 1000000;
+	while (!PQgoAwayReceived(conn2))
+	{
+		if (PQsocketPoll(PQsocket(conn2), 1, 0, end_time) <= 0)
+			pg_fatal("GoAway not received after turning it on");
+		if (!PQconsumeInput(conn2))
+			pg_fatal("PQconsumeInput failed: %s", PQerrorMessage(conn2));
+	}
+	PQfinish(conn2);
+
+	/*
+	 * With protocol version 3.0, libpq doesn't request the extension, so it
+	 * refuses to change it, without breaking the connection.
+	 */
+	{
+		PQconninfoOption *opts = PQconninfo(conn);
+		const char **keywords;
+		const char **vals;
+		int			nopts = 0;
+		int			i = 0;
+
+		for (PQconninfoOption *opt = opts; opt->keyword != NULL; ++opt)
+			nopts++;
+		keywords = pg_malloc0_array(const char *, nopts + 2);
+		vals = pg_malloc0_array(const char *, nopts + 2);
+		for (PQconninfoOption *opt = opts; opt->keyword != NULL; ++opt)
+		{
+			if (!opt->val || strcmp(opt->keyword, "max_protocol_version") == 0)
+				continue;
+			keywords[i] = opt->keyword;
+			vals[i] = opt->val;
+			i++;
+		}
+		keywords[i] = "max_protocol_version";
+		vals[i] = "3.0";
+
+		conn2 = PQconnectdbParams(keywords, vals, false);
+		if (PQstatus(conn2) != CONNECTION_OK)
+			pg_fatal("connection failed: %s", PQerrorMessage(conn2));
+		pg_free(keywords);
+		pg_free(vals);
+		PQconninfoFree(opts);
+	}
+	if (PQsendChangeProtocolExtension(conn2, "goaway", "1") != 0)
+		pg_fatal("changing an extension the server doesn't support should fail");
+	if (strstr(PQerrorMessage(conn2), "server does not support") == NULL)
+		pg_fatal("unexpected error message: %s", PQerrorMessage(conn2));
+	res = PQexec(conn2, "SELECT 1");
+	if (PQresultStatus(res) != PGRES_TUPLES_OK)
+		pg_fatal("query failed: %s", PQerrorMessage(conn2));
+	PQclear(res);
+	PQfinish(conn2);
 }
 
 static void

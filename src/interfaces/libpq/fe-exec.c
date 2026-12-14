@@ -3536,6 +3536,17 @@ PQsendChangeProtocolExtension(PGconn *conn, const char *name, const char *value)
 		return 0;
 	}
 
+	/*
+	 * For the extensions we know about, we know whether the server supports
+	 * them. Sending this message to a server that doesn't would make it close
+	 * the connection, so fail early instead.
+	 */
+	if (strcmp(name, "goaway") == 0 && !conn->goaway_negotiated)
+	{
+		libpq_append_conn_error(conn, "server does not support protocol extension \"%s\"", name);
+		return 0;
+	}
+
 	entry = pqAllocCmdQueueEntry(conn);
 	if (entry == NULL)
 		return 0;				/* error msg already set */

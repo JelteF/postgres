@@ -527,7 +527,7 @@ SendGoAwayIfRequested(bool flush)
 {
 	if (GoAwaySent || MyBackendType != B_BACKEND ||
 		whereToSendOutput != DestRemote ||
-		!MyProcPort || !MyProcPort->goaway_negotiated)
+		!MyProcPort || !MyProcPort->goaway_enabled)
 		return;
 
 	if (!GoAwayPending && !IsSmartShutdownInProgress())
@@ -1091,24 +1091,58 @@ static void
 exec_change_protocol_extension(StringInfo msg)
 {
 	const char *name;
+	const char *value;
+	const char *current_value = "";
+	bool		success = false;
 	StringInfoData buf;
 
 	name = pq_getmsgstring(msg);
-	(void) pq_getmsgstring(msg);	/* the new value */
+	value = pq_getmsgstring(msg);
 	pq_getmsgend(msg);
 
-	/* There are no protocol extensions that can be changed yet */
-	ereport(WARNING,
-			(errcode(ERRCODE_UNDEFINED_OBJECT),
-			 errmsg("unrecognized protocol extension \"%s\"", name)));
+	/*
+	 * The protocol only allows changing extensions that the client requested
+	 * at connection start. Enforce that, so that a client that doesn't follow
+	 * that rule finds out right away, instead of only when it connects to a
+	 * server that doesn't support the extension at all.
+	 */
+	if (strcmp(name, "goaway") == 0 &&
+		(MyProcPort == NULL || !MyProcPort->goaway_negotiated))
+		ereport(WARNING,
+				(errcode(ERRCODE_OBJECT_NOT_IN_PREREQUISITE_STATE),
+				 errmsg("protocol extension \"%s\" was not requested at connection start",
+						name)));
+	else if (strcmp(name, "goaway") == 0)
+	{
+		if (strcmp(value, "0") == 0 || strcmp(value, "1") == 0)
+		{
+			/*
+			 * If a GoAway was requested while it was disabled, it gets sent
+			 * before the next ReadyForQuery.
+			 */
+			MyProcPort->goaway_enabled = strcmp(value, "1") == 0;
+			success = true;
+		}
+		else
+			ereport(WARNING,
+					(errcode(ERRCODE_INVALID_PARAMETER_VALUE),
+					 errmsg("invalid value for protocol extension \"%s\": \"%s\"",
+							name, value),
+					 errhint("Valid values are: \"0\", \"1\".")));
+		current_value = MyProcPort->goaway_enabled ? "1" : "0";
+	}
+	else
+		ereport(WARNING,
+				(errcode(ERRCODE_UNDEFINED_OBJECT),
+				 errmsg("unrecognized protocol extension \"%s\"", name)));
 
 	if (whereToSendOutput != DestRemote)
 		return;
 
 	pq_beginmessage(&buf, PqMsg_ChangeProtocolExtensionComplete);
 	pq_sendstring(&buf, name);
-	pq_sendstring(&buf, "");
-	pq_sendbyte(&buf, 'E');
+	pq_sendstring(&buf, current_value);
+	pq_sendbyte(&buf, success ? 'S' : 'E');
 	pq_endmessage(&buf);
 }
 
