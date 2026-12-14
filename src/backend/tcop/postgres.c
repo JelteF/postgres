@@ -158,6 +158,12 @@ static bool doing_extended_query_message = false;
 static bool ignore_till_sync = false;
 
 /*
+ * True if extended query messages were received since the last Sync. A
+ * ChangeProtocolExtension message is only allowed when this is false.
+ */
+static bool extended_query_since_sync = false;
+
+/*
  * If an unnamed prepared statement exists, it's stored here.
  * We keep it separate from the hashtable kept by commands/prepare.c
  * in order to reduce overhead for short-lived queries.
@@ -421,7 +427,14 @@ SocketBackend(StringInfo inBuf)
 
 		case PqMsg_ChangeProtocolExtension:
 			maxmsglen = PQ_LARGE_MESSAGE_LIMIT;
-			doing_extended_query_message = false;
+
+			/*
+			 * When sent before the Sync of preceding extended query messages,
+			 * this message is an error. Treat it as part of those messages
+			 * then, so that the error makes us skip till Sync, like for any
+			 * other error in that sequence.
+			 */
+			doing_extended_query_message = extended_query_since_sync;
 			break;
 
 		case PqMsg_Terminate:
@@ -434,12 +447,23 @@ SocketBackend(StringInfo inBuf)
 		case PqMsg_Parse:
 			maxmsglen = PQ_LARGE_MESSAGE_LIMIT;
 			doing_extended_query_message = true;
+			extended_query_since_sync = true;
 			break;
 
 		case PqMsg_Close:
 		case PqMsg_Describe:
 		case PqMsg_Execute:
+			maxmsglen = PQ_SMALL_MESSAGE_LIMIT;
+			doing_extended_query_message = true;
+			extended_query_since_sync = true;
+			break;
+
 		case PqMsg_Flush:
+
+			/*
+			 * A Flush on its own doesn't need a Sync, so it doesn't count for
+			 * extended_query_since_sync.
+			 */
 			maxmsglen = PQ_SMALL_MESSAGE_LIMIT;
 			doing_extended_query_message = true;
 			break;
@@ -448,6 +472,7 @@ SocketBackend(StringInfo inBuf)
 			maxmsglen = PQ_SMALL_MESSAGE_LIMIT;
 			/* stop any active skip-till-Sync */
 			ignore_till_sync = false;
+			extended_query_since_sync = false;
 			/* mark not-extended, so that a new error doesn't begin skip */
 			doing_extended_query_message = false;
 			break;
@@ -5244,18 +5269,20 @@ PostgresMain(const char *dbname, const char *username)
 				 * Like a simple Query, this is followed by ReadyForQuery.
 				 * That way, clients and poolers can handle it as a
 				 * self-contained request and response. Unlike a Query, it
-				 * doesn't start a transaction.
-				 */
-				exec_change_protocol_extension(&input_message);
-
-				/*
-				 * But if extended query messages were sent without a Sync
-				 * before this message, they started a transaction. Finish it
-				 * like a Query or FunctionCall would. Otherwise the
+				 * doesn't start or end a transaction.
+				 *
+				 * That's also why it's not allowed before the Sync of
+				 * preceding extended query messages. Those might have started
+				 * a transaction that only the Sync finishes, so the
 				 * ReadyForQuery would tell the client that it's idle, while
 				 * that transaction is still open.
 				 */
-				finish_xact_command();
+				if (extended_query_since_sync)
+					ereport(ERROR,
+							(errcode(ERRCODE_PROTOCOL_VIOLATION),
+							 errmsg("cannot change protocol extension before Sync"),
+							 errdetail("A ChangeProtocolExtension message was received after extended query messages, without a Sync in between.")));
+				exec_change_protocol_extension(&input_message);
 				valgrind_report_error_query("ChangeProtocolExtension message");
 				send_ready_for_query = true;
 				break;

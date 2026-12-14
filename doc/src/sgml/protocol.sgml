@@ -1635,13 +1635,13 @@ SELCT 1/0;<!-- this typo is intentional -->
    </para>
 
    <para>
-    A ChangeProtocolExtension message is meant to be sent when the server is
-    ready for a new query. If it's sent after extended-query messages without
-    a Sync in between, then the server first finishes the implicit transaction
-    that those messages started, like it would for a simple Query message. And
-    while the server is discarding messages after an error in extended-query
-    mode, a ChangeProtocolExtension message is discarded too, like any other
-    message up to the next Sync.
+    A ChangeProtocolExtension message must not be sent after extended-query
+    messages without a Sync in between. If it is, the server responds with an
+    ErrorResponse instead of ChangeProtocolExtensionComplete and
+    ReadyForQuery, and then discards messages until the next Sync, like for
+    any other error in extended-query mode. Similarly, while the server is
+    already discarding messages after an error in extended-query mode, a
+    ChangeProtocolExtension message is discarded too.
    </para>
   </sect2>
 
