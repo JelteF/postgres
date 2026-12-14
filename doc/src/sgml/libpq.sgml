@@ -2234,6 +2234,32 @@ postgresql://%2Fvar%2Flib%2Fpostgresql/dbname
       </listitem>
      </varlistentry>
 
+     <varlistentry id="libpq-connect-report-parameters" xreflabel="report_parameters">
+      <term><literal>report_parameters</literal></term>
+      <listitem>
+       <para>
+        Specifies a comma-separated list of run-time parameters that the
+        server should report to the client, in addition to the ones it always
+        reports. Their values can be retrieved using
+        <xref linkend="libpq-PQparameterStatus"/>. This sets the
+        <literal>_pq_.report_parameters</literal>
+        <link linkend="protocol-extensions">protocol extension</link>, which
+        requires protocol version <literal>3.2</literal> and a server that
+        supports it. If the server does not support it, the connection still
+        succeeds, but the server only reports the parameters it always
+        reports. Use <xref linkend="libpq-PQreportParameters"/> to find out
+        whether the server supports it.
+       </para>
+
+       <para>
+        Setting this makes libpq default to the latest protocol version,
+        unless <xref linkend="libpq-connect-max-protocol-version"/> is set.
+        Setting it while <xref linkend="libpq-connect-max-protocol-version"/>
+        is lower than <literal>3.2</literal> is an error.
+       </para>
+      </listitem>
+     </varlistentry>
+
      <varlistentry id="libpq-connect-krbsrvname" xreflabel="krbsrvname">
       <term><literal>krbsrvname</literal></term>
       <listitem>
@@ -2906,6 +2932,32 @@ const char *PQparameterStatus(const PGconn *conn, const char *paramName);
        Although the returned pointer is declared <literal>const</literal>, it in fact
        points to mutable storage associated with the <literal>PGconn</literal> structure.
        It is unwise to assume the pointer will remain valid across queries.
+      </para>
+     </listitem>
+    </varlistentry>
+
+    <varlistentry id="libpq-PQreportParameters">
+     <term><function>PQreportParameters</function><indexterm><primary>PQreportParameters</primary></indexterm></term>
+
+     <listitem>
+      <para>
+       Returns the value of the <literal>_pq_.report_parameters</literal>
+       protocol extension that the server accepted.
+<synopsis>
+const char *PQreportParameters(const PGconn *conn);
+</synopsis>
+      </para>
+
+      <para>
+       This returns the value of the
+       <xref linkend="libpq-connect-report-parameters"/> connection option,
+       if the server supports the <literal>_pq_.report_parameters</literal>
+       protocol extension. It returns <symbol>NULL</symbol> if that option
+       was not set, if the connection uses protocol version
+       <literal>3.0</literal>, or if the server does not support the
+       extension. The server does not tell the client which of the requested
+       parameters it will report, so this returns the list as it was
+       requested. The result is valid until the connection is closed.
       </para>
      </listitem>
     </varlistentry>
