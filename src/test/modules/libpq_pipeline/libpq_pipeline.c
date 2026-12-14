@@ -1531,11 +1531,52 @@ test_change_protocol_extension(PGconn *conn)
 		pg_fatal("ROLLBACK failed: %s", PQerrorMessage(conn));
 	PQclear(res);
 
-	/* Not allowed in pipeline mode */
+	/*
+	 * It can be used in the middle of a pipeline, and a rejected change
+	 * doesn't abort the pipeline.
+	 */
 	if (PQenterPipelineMode(conn) != 1)
 		pg_fatal("failed to enter pipeline mode: %s", PQerrorMessage(conn));
-	if (PQsendChangeProtocolExtension(conn, "nonexistent", "value") != 0)
-		pg_fatal("PQsendChangeProtocolExtension should fail in pipeline mode");
+	if (PQsendQueryParams(conn, "SELECT 1", 0, NULL, NULL, NULL, NULL, 0) != 1)
+		pg_fatal("failed to send query: %s", PQerrorMessage(conn));
+	if (PQsendChangeProtocolExtension(conn, "nonexistent", "value") != 1)
+		pg_fatal("failed to send ChangeProtocolExtension: %s", PQerrorMessage(conn));
+	if (PQsendQueryParams(conn, "SELECT 2", 0, NULL, NULL, NULL, NULL, 0) != 1)
+		pg_fatal("failed to send query: %s", PQerrorMessage(conn));
+	if (PQpipelineSync(conn) != 1)
+		pg_fatal("pipeline sync failed: %s", PQerrorMessage(conn));
+
+	res = PQgetResult(conn);
+	if (PQresultStatus(res) != PGRES_TUPLES_OK ||
+		strcmp(PQgetvalue(res, 0, 0), "1") != 0)
+		pg_fatal("unexpected result for first query: %s",
+				 PQresStatus(PQresultStatus(res)));
+	PQclear(res);
+	if (PQgetResult(conn) != NULL)
+		pg_fatal("expected NULL after first query");
+
+	res = PQgetResult(conn);
+	if (PQresultStatus(res) != PGRES_FATAL_ERROR)
+		pg_fatal("expected changing an unknown protocol extension to fail, got %s",
+				 PQresStatus(PQresultStatus(res)));
+	PQclear(res);
+	if (PQgetResult(conn) != NULL)
+		pg_fatal("expected NULL after ChangeProtocolExtension");
+
+	res = PQgetResult(conn);
+	if (PQresultStatus(res) != PGRES_TUPLES_OK ||
+		strcmp(PQgetvalue(res, 0, 0), "2") != 0)
+		pg_fatal("unexpected result for second query: %s",
+				 PQresStatus(PQresultStatus(res)));
+	PQclear(res);
+	if (PQgetResult(conn) != NULL)
+		pg_fatal("expected NULL after second query");
+
+	res = PQgetResult(conn);
+	if (PQresultStatus(res) != PGRES_PIPELINE_SYNC)
+		pg_fatal("expected PGRES_PIPELINE_SYNC, got %s",
+				 PQresStatus(PQresultStatus(res)));
+	PQclear(res);
 	if (PQexitPipelineMode(conn) != 1)
 		pg_fatal("failed to exit pipeline mode: %s", PQerrorMessage(conn));
 

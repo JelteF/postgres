@@ -5934,8 +5934,10 @@ int PQflush(PGconn *conn);
      The functions <xref linkend="libpq-PQsendPrepare"/>,
      <xref linkend="libpq-PQsendDescribePrepared"/>,
      <xref linkend="libpq-PQsendDescribePortal"/>,
-     <xref linkend="libpq-PQsendClosePrepared"/>, and
-     <xref linkend="libpq-PQsendClosePortal"/> also work in pipeline mode.
+     <xref linkend="libpq-PQsendClosePrepared"/>,
+     <xref linkend="libpq-PQsendClosePortal"/>, and
+     <xref linkend="libpq-PQsendChangeProtocolExtension"/> also work in
+     pipeline mode.
      Result processing is described below.
     </para>
 
@@ -7231,6 +7233,14 @@ int PQsendChangeProtocolExtension(PGconn *conn, const char *name, const char *va
       <xref linkend="libpq-PQchangeProtocolExtension"/>: it returns 1 if it
       was able to dispatch the request, and 0 if not. After a successful
       call, call <xref linkend="libpq-PQgetResult"/> to obtain the result.
+     </para>
+
+     <para>
+      Unlike <xref linkend="libpq-PQchangeProtocolExtension"/>, this function
+      can be used in <link linkend="libpq-pipeline-mode">pipeline mode</link>.
+      A rejected change does not abort the pipeline: it only results in a
+      <literal>PGRES_FATAL_ERROR</literal> result for this request, and the
+      server continues processing the rest of the pipeline.
      </para>
     </listitem>
    </varlistentry>

@@ -158,12 +158,6 @@ static bool doing_extended_query_message = false;
 static bool ignore_till_sync = false;
 
 /*
- * True if extended query messages were received since the last Sync. A
- * ChangeProtocolExtension message is only allowed when this is false.
- */
-static bool extended_query_since_sync = false;
-
-/*
  * If an unnamed prepared statement exists, it's stored here.
  * We keep it separate from the hashtable kept by commands/prepare.c
  * in order to reduce overhead for short-lived queries.
@@ -425,18 +419,6 @@ SocketBackend(StringInfo inBuf)
 			doing_extended_query_message = false;
 			break;
 
-		case PqMsg_ChangeProtocolExtension:
-			maxmsglen = PQ_LARGE_MESSAGE_LIMIT;
-
-			/*
-			 * When sent before the Sync of preceding extended query messages,
-			 * this message is an error. Treat it as part of those messages
-			 * then, so that the error makes us skip till Sync, like for any
-			 * other error in that sequence.
-			 */
-			doing_extended_query_message = extended_query_since_sync;
-			break;
-
 		case PqMsg_Terminate:
 			maxmsglen = PQ_SMALL_MESSAGE_LIMIT;
 			doing_extended_query_message = false;
@@ -445,25 +427,15 @@ SocketBackend(StringInfo inBuf)
 
 		case PqMsg_Bind:
 		case PqMsg_Parse:
+		case PqMsg_ChangeProtocolExtension:
 			maxmsglen = PQ_LARGE_MESSAGE_LIMIT;
 			doing_extended_query_message = true;
-			extended_query_since_sync = true;
 			break;
 
 		case PqMsg_Close:
 		case PqMsg_Describe:
 		case PqMsg_Execute:
-			maxmsglen = PQ_SMALL_MESSAGE_LIMIT;
-			doing_extended_query_message = true;
-			extended_query_since_sync = true;
-			break;
-
 		case PqMsg_Flush:
-
-			/*
-			 * A Flush on its own doesn't need a Sync, so it doesn't count for
-			 * extended_query_since_sync.
-			 */
 			maxmsglen = PQ_SMALL_MESSAGE_LIMIT;
 			doing_extended_query_message = true;
 			break;
@@ -472,7 +444,6 @@ SocketBackend(StringInfo inBuf)
 			maxmsglen = PQ_SMALL_MESSAGE_LIMIT;
 			/* stop any active skip-till-Sync */
 			ignore_till_sync = false;
-			extended_query_since_sync = false;
 			/* mark not-extended, so that a new error doesn't begin skip */
 			doing_extended_query_message = false;
 			break;
@@ -1074,7 +1045,8 @@ pg_plan_queries(List *querytrees, const char *query_string, int cursorOptions,
  * contains the value that is in effect afterwards. A rejected change is not
  * reported as an ERROR, because protocol extensions are not transactional,
  * and changing one should not abort the transaction that the client has
- * open. Instead we send a WARNING that explains why it was rejected.
+ * open, nor make us skip the rest of the pipeline until the next Sync.
+ * Instead we send a WARNING that explains why it was rejected.
  */
 static void
 exec_change_protocol_extension(StringInfo msg)
@@ -5266,25 +5238,14 @@ PostgresMain(const char *dbname, const char *username)
 			case PqMsg_ChangeProtocolExtension:
 
 				/*
-				 * Like a simple Query, this is followed by ReadyForQuery.
-				 * That way, clients and poolers can handle it as a
-				 * self-contained request and response. Unlike a Query, it
-				 * doesn't start or end a transaction.
-				 *
-				 * That's also why it's not allowed before the Sync of
-				 * preceding extended query messages. Those might have started
-				 * a transaction that only the Sync finishes, so the
-				 * ReadyForQuery would tell the client that it's idle, while
-				 * that transaction is still open.
+				 * This is handled like an extended query message, i.e. it's
+				 * not followed by ReadyForQuery, but the client needs to send
+				 * a Sync. That way it can also be sent in the middle of a
+				 * pipeline of extended query messages. It does not start a
+				 * transaction, because it doesn't need one.
 				 */
-				if (extended_query_since_sync)
-					ereport(ERROR,
-							(errcode(ERRCODE_PROTOCOL_VIOLATION),
-							 errmsg("cannot change protocol extension before Sync"),
-							 errdetail("A ChangeProtocolExtension message was received after extended query messages, without a Sync in between.")));
 				exec_change_protocol_extension(&input_message);
 				valgrind_report_error_query("ChangeProtocolExtension message");
-				send_ready_for_query = true;
 				break;
 
 				/*

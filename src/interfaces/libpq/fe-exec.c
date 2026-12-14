@@ -3221,11 +3221,6 @@ pqCommandQueueAdvance(PGconn *conn, bool isReadyForQuery, bool gotSync)
 	if (conn->cmd_queue_head->queryclass == PGQUERY_SIMPLE && !isReadyForQuery)
 		return;
 
-	/* ChangeProtocolExtension is also followed by ReadyForQuery */
-	if (conn->cmd_queue_head->queryclass == PGQUERY_CHANGE_PROTOCOL_EXTENSION &&
-		!isReadyForQuery)
-		return;
-
 	/*
 	 * If we're waiting for a SYNC, don't advance the queue until we get one.
 	 */
@@ -3539,17 +3534,6 @@ PQsendChangeProtocolExtension(PGconn *conn, const char *name, const char *value)
 		return 0;
 	}
 
-	/*
-	 * The server responds with ReadyForQuery, just like for a simple Query.
-	 * So, like PQsendQuery, this doesn't fit into a pipeline.
-	 */
-	if (conn->pipelineStatus != PQ_PIPELINE_OFF)
-	{
-		libpq_append_conn_error(conn, "%s not allowed in pipeline mode",
-								"PQsendChangeProtocolExtension");
-		return 0;
-	}
-
 	entry = pqAllocCmdQueueEntry(conn);
 	if (entry == NULL)
 		return 0;				/* error msg already set */
@@ -3560,13 +3544,25 @@ PQsendChangeProtocolExtension(PGconn *conn, const char *name, const char *value)
 		pqPutMsgEnd(conn) < 0)
 		goto sendFailed;
 
+	/*
+	 * The server handles this message like an extended query message, so
+	 * outside of pipeline mode we need to send a Sync to get ReadyForQuery.
+	 */
+	if (conn->pipelineStatus == PQ_PIPELINE_OFF)
+	{
+		if (pqPutMsgStart(PqMsg_Sync, conn) < 0 ||
+			pqPutMsgEnd(conn) < 0)
+			goto sendFailed;
+	}
+
 	entry->queryclass = PGQUERY_CHANGE_PROTOCOL_EXTENSION;
 
 	/*
-	 * Give the data a push.  In nonblock mode, don't complain if we're unable
-	 * to send it all; PQgetResult() will do any additional flushing needed.
+	 * Give the data a push (in pipeline mode, only if we're past the size
+	 * threshold).  In nonblock mode, don't complain if we're unable to send
+	 * it all; PQgetResult() will do any additional flushing needed.
 	 */
-	if (pqFlush(conn) < 0)
+	if (pqPipelineFlush(conn) < 0)
 		goto sendFailed;
 
 	pqAppendCmdQueueEntry(conn, entry);

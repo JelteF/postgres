@@ -1615,9 +1615,11 @@ SELCT 1/0;<!-- this typo is intentional -->
    </para>
 
    <para>
-    The server responds with a ChangeProtocolExtensionComplete message,
-    followed by ReadyForQuery. The ChangeProtocolExtensionComplete message
-    contains the value of the extension that is now in effect, and whether the
+    The server responds with a ChangeProtocolExtensionComplete message. Like
+    the messages of the extended query protocol, a ChangeProtocolExtension
+    message is not followed by ReadyForQuery. So, when it's not sent as part
+    of a pipeline, the client should send a Sync message after it. The
+    ChangeProtocolExtensionComplete message contains the value of the extension that is now in effect, and whether the
     change was accepted. If the new value was rejected, the previous value
     stays in effect. In that case the server might send a NoticeResponse
     before the ChangeProtocolExtensionComplete message to explain the reason.
@@ -1635,13 +1637,12 @@ SELCT 1/0;<!-- this typo is intentional -->
    </para>
 
    <para>
-    A ChangeProtocolExtension message must not be sent after extended-query
-    messages without a Sync in between. If it is, the server responds with an
-    ErrorResponse instead of ChangeProtocolExtensionComplete and
-    ReadyForQuery, and then discards messages until the next Sync, like for
-    any other error in extended-query mode. Similarly, while the server is
-    already discarding messages after an error in extended-query mode, a
-    ChangeProtocolExtension message is discarded too.
+    A ChangeProtocolExtension message can be sent in the middle of a
+    <link linkend="protocol-flow-pipelining">pipeline</link>. A rejected change
+    does not make the server discard the rest of the pipeline. But while the
+    server is discarding messages after an error in extended-query mode, a
+    ChangeProtocolExtension message is discarded too, like any other message up
+    to the next Sync.
    </para>
   </sect2>
 
