@@ -1352,6 +1352,18 @@ process_startup_options(Port *port, bool am_superuser)
 
 		SetConfigOption(name, value, gucctx, PGC_S_CLIENT);
 	}
+
+	/*
+	 * We don't tell the client which value we applied for protocol
+	 * extensions, so we refuse the connection instead of silently ignoring an
+	 * invalid value.
+	 */
+	if (port->report_parameters != NULL &&
+		!SetReportParameters(port->report_parameters))
+		ereport(FATAL,
+				(errcode(ERRCODE_INVALID_PARAMETER_VALUE),
+				 errmsg("invalid value for protocol extension \"%s\": \"%s\"",
+						"_pq_.report_parameters", port->report_parameters)));
 }
 
 /*
