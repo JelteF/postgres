@@ -3473,6 +3473,20 @@ PQsendFlushRequest(PGconn *conn)
 	return 1;
 }
 
+/*
+ * PQreportParameters
+ *		Returns the value of the report_parameters protocol extension that was
+ *		requested from the server, or NULL if it was not requested or the
+ *		server doesn't support it.
+ */
+const char *
+PQreportParameters(const PGconn *conn)
+{
+	if (!conn)
+		return NULL;
+	return conn->server_report_parameters;
+}
+
 /* ====== accessor funcs for PGresult ======== */
 
 ExecStatusType
