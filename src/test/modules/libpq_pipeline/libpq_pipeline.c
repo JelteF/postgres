@@ -1657,11 +1657,11 @@ test_report_parameters(PGconn *conn)
 	expect_parameter_status(conn, "work_mem", NULL);
 
 	/*
-	 * Unknown and duplicate names are dropped from the list, and the names
-	 * are normalized.
+	 * Unknown, superuser-only and duplicate names are dropped from the list,
+	 * and the names are normalized.
 	 */
 	set_report_parameters_expect(conn,
-								 "work_mem, nonexistent, Work_Mem, \"lock_timeout\"",
+								 "work_mem, nonexistent, data_directory, Work_Mem, \"lock_timeout\"",
 								 PGRES_COMMAND_OK);
 	expect_report_parameters(conn, "work_mem,lock_timeout");
 	expect_parameter_status(conn, "work_mem", "4096");
@@ -1689,6 +1689,43 @@ test_report_parameters(PGconn *conn)
 	/* An invalid value is rejected, and the previous value stays */
 	set_report_parameters_expect(conn, "\"unterminated", PGRES_FATAL_ERROR);
 	expect_report_parameters(conn, "statement_timeout");
+
+	set_report_parameters_expect(conn, "", PGRES_COMMAND_OK);
+	expect_report_parameters(conn, "");
+
+	/*
+	 * Custom variables that don't exist yet are kept in the list, and are
+	 * reported once they get set or once the module that defines them gets
+	 * loaded. This uses plpgsql, which isn't loaded into this session yet.
+	 */
+	set_report_parameters_expect(conn,
+								 "plpgsql.variable_conflict,plpgsql.extra_warnings,myext.foo",
+								 PGRES_COMMAND_OK);
+	expect_report_parameters(conn,
+							 "plpgsql.variable_conflict,plpgsql.extra_warnings,myext.foo");
+	expect_parameter_status(conn, "plpgsql.variable_conflict", NULL);
+	expect_parameter_status(conn, "plpgsql.extra_warnings", NULL);
+	expect_parameter_status(conn, "myext.foo", NULL);
+	exec_expect(conn, "SET myext.foo = 'a'", PGRES_COMMAND_OK);
+	expect_parameter_status(conn, "myext.foo", "a");
+	exec_expect(conn, "SET plpgsql.extra_warnings = 'shadowed_variables'",
+				PGRES_COMMAND_OK);
+	expect_parameter_status(conn, "plpgsql.extra_warnings", "shadowed_variables");
+	exec_expect(conn, "LOAD 'plpgsql'", PGRES_COMMAND_OK);
+	expect_parameter_status(conn, "plpgsql.variable_conflict", "error");
+	exec_expect(conn, "SET plpgsql.extra_warnings = 'none'", PGRES_COMMAND_OK);
+	expect_parameter_status(conn, "plpgsql.extra_warnings", "none");
+
+	set_report_parameters_expect(conn, "", PGRES_COMMAND_OK);
+	expect_report_parameters(conn, "");
+
+	/*
+	 * Names are not quoted in the normalized list, and use the canonical
+	 * spelling of the variable.
+	 */
+	set_report_parameters_expect(conn, "\"datestyle\", Plpgsql.Variable_Conflict",
+								 PGRES_COMMAND_OK);
+	expect_report_parameters(conn, "DateStyle,plpgsql.variable_conflict");
 
 	set_report_parameters_expect(conn, "", PGRES_COMMAND_OK);
 	expect_report_parameters(conn, "");
@@ -1729,6 +1766,52 @@ test_report_parameters(PGconn *conn)
 		if (PQstatus(conn2) != CONNECTION_OK)
 			pg_fatal("connection failed: %s", PQerrorMessage(conn2));
 		expect_report_parameters(conn2, NULL);
+
+		/* So libpq refuses to change it, without breaking the connection */
+		if (PQsendChangeProtocolExtension(conn2, "report_parameters", "") != 0)
+			pg_fatal("changing an extension the server doesn't support should fail");
+		if (strstr(PQerrorMessage(conn2), "server does not support") == NULL)
+			pg_fatal("unexpected error message: %s", PQerrorMessage(conn2));
+		exec_expect(conn2, "SELECT 1", PGRES_TUPLES_OK);
+		PQfinish(conn2);
+	}
+
+	/* Requesting it with protocol version 3.0 is an error */
+	{
+		const char *const keywords[] = {"max_protocol_version", "report_parameters", NULL};
+		const char *const vals[] = {"3.0", "work_mem", NULL};
+
+		conn2 = connect_with_options(conn, keywords, vals);
+		if (PQstatus(conn2) != CONNECTION_BAD)
+			pg_fatal("connecting with report_parameters and protocol version 3.0 should have failed");
+		if (strstr(PQerrorMessage(conn2), "requires \"max_protocol_version\"") == NULL)
+			pg_fatal("unexpected error message: %s", PQerrorMessage(conn2));
+		PQfinish(conn2);
+	}
+
+	/*
+	 * Values longer than libpq's limit for "short" messages are reported
+	 * fine. This uses a separate connection to keep the trace small.
+	 */
+	{
+		const char *const keywords[] = {"report_parameters", NULL};
+		const char *const vals[] = {"myext.long", NULL};
+		char	   *query = pg_malloc(40000 + 100);
+		char	   *xs = pg_malloc(40000 + 1);
+		const char *value;
+
+		conn2 = connect_with_options(conn, keywords, vals);
+		if (PQstatus(conn2) != CONNECTION_OK)
+			pg_fatal("connection failed: %s", PQerrorMessage(conn2));
+		memset(xs, 'x', 40000);
+		xs[40000] = '\0';
+		sprintf(query, "SET myext.long = '%s'", xs);
+		exec_expect(conn2, query, PGRES_COMMAND_OK);
+		pg_free(query);
+		pg_free(xs);
+		value = PQparameterStatus(conn2, "myext.long");
+		if (value == NULL || strlen(value) != 40000)
+			pg_fatal("expected a 40000 byte ParameterStatus for \"myext.long\"");
 		PQfinish(conn2);
 	}
 

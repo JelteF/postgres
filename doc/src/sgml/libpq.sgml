@@ -2254,9 +2254,9 @@ postgresql://%2Fvar%2Flib%2Fpostgresql/dbname
         When connecting with protocol version <literal>3.2</literal>, libpq
         always requests this protocol extension, with an empty list if this
         option is not set. That way it can be changed later on using
-        <xref linkend="libpq-PQchangeProtocolExtension"/>.
-        Use <xref linkend="libpq-PQreportParameters"/> to find out which
-        parameters the server reports.
+        <xref linkend="libpq-PQchangeProtocolExtension"/>. Setting this
+        option while <xref linkend="libpq-connect-max-protocol-version"/> is
+        lower than <literal>3.2</literal> is an error.
        </para>
       </listitem>
      </varlistentry>
@@ -7161,17 +7161,23 @@ const char *PQreportParameters(const PGconn *conn);
      </para>
 
      <para>
-      Returns <symbol>NULL</symbol> if the server does not support it.
-      Right after connecting, this returns the value that was requested.
-      After a change using <xref linkend="libpq-PQchangeProtocolExtension"/>
-      it returns the list that the server sent back, which leaves out
-      parameters that the server doesn't know. The result is valid until the
+      Returns <symbol>NULL</symbol> if the server does not support it, or if
+      it was not requested because the connection uses protocol version
+      <literal>3.0</literal>. Right after connecting, this returns the value
+      that was requested, because the server doesn't send back a normalized
+      list at connection start. After a change using
+      <xref linkend="libpq-PQchangeProtocolExtension"/> it returns the
+      normalized list that the server sent back, which leaves out parameters
+      that the server won't report. So to find out which parameters the server
+      reports, change the list after connecting. The result is valid until the
       value is changed, or the connection is closed.
      </para>
 
      <para>
       The list of reported parameters can be changed using
       <literal>PQchangeProtocolExtension(conn, "report_parameters", list)</literal>.
+      That fails without contacting the server if this function returns
+      <symbol>NULL</symbol>.
      </para>
     </listitem>
    </varlistentry>

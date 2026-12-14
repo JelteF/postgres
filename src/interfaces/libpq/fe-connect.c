@@ -2172,6 +2172,19 @@ pqConnectOptions2(PGconn *conn)
 	}
 
 	/*
+	 * Protocol extensions are only requested with protocol version 3.2 and
+	 * later, so report_parameters would be silently ignored otherwise.
+	 */
+	if (conn->report_parameters != NULL &&
+		conn->max_pversion < PG_PROTOCOL(3, 2))
+	{
+		conn->status = CONNECTION_BAD;
+		libpq_append_conn_error(conn, "\"%s\" requires \"%s\" to be at least %s",
+								"report_parameters", "max_protocol_version", "3.2");
+		return false;
+	}
+
+	/*
 	 * Resolve special "auto" client_encoding from the locale
 	 */
 	if (conn->client_encoding_initial &&

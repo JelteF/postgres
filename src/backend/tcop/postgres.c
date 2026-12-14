@@ -1064,7 +1064,24 @@ exec_change_protocol_extension(StringInfo msg)
 	value = pq_getmsgstring(msg);
 	pq_getmsgend(msg);
 
-	if (strcmp(name, "report_parameters") == 0)
+	/*
+	 * The protocol only allows changing extensions that the client requested
+	 * at connection start. Enforce that, so that a client that doesn't follow
+	 * that rule finds out right away. Otherwise it would only break once it
+	 * connects to a server that doesn't support the extension at all, and
+	 * thus doesn't understand the ChangeProtocolExtension message either.
+	 */
+	if (strcmp(name, "report_parameters") == 0 &&
+		(MyProcPort == NULL || MyProcPort->report_parameters == NULL))
+	{
+		ereport(WARNING,
+				(errcode(ERRCODE_OBJECT_NOT_IN_PREREQUISITE_STATE),
+				 errmsg("protocol extension \"%s\" was not requested at connection start",
+						name)));
+		success = false;
+		current_value = "";
+	}
+	else if (strcmp(name, "report_parameters") == 0)
 	{
 		success = SetReportParameters(value);
 		if (!success)

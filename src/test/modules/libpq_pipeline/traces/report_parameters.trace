@@ -1,4 +1,4 @@
-F	70	ChangeProtocolExtension	 "report_parameters" "work_mem, nonexistent, Work_Mem, "lock_timeout""
+F	86	ChangeProtocolExtension	 "report_parameters" "work_mem, nonexistent, data_directory, Work_Mem, "lock_timeout""
 B	45	ChangeProtocolExtensionComplete	 "report_parameters" "work_mem,lock_timeout" S
 B	19	ParameterStatus	 "lock_timeout" "0"
 B	18	ParameterStatus	 "work_mem" "4096"
@@ -30,6 +30,36 @@ B	5	ReadyForQuery	 I
 F	36	ChangeProtocolExtension	 "report_parameters" ""unterminated"
 B	NN	NoticeResponse	 S "WARNING" V "WARNING" C "22023" M "invalid value for protocol extension "report_parameters": ""unterminated"" F "SSSS" L "SSSS" R "SSSS" \x00
 B	41	ChangeProtocolExtensionComplete	 "report_parameters" "statement_timeout" E
+B	5	ReadyForQuery	 I
+F	23	ChangeProtocolExtension	 "report_parameters" ""
+B	24	ChangeProtocolExtensionComplete	 "report_parameters" "" S
+B	5	ReadyForQuery	 I
+F	81	ChangeProtocolExtension	 "report_parameters" "plpgsql.variable_conflict,plpgsql.extra_warnings,myext.foo"
+B	82	ChangeProtocolExtensionComplete	 "report_parameters" "plpgsql.variable_conflict,plpgsql.extra_warnings,myext.foo" S
+B	5	ReadyForQuery	 I
+F	24	Query	 "SET myext.foo = 'a'"
+B	8	CommandComplete	 "SET"
+B	16	ParameterStatus	 "myext.foo" "a"
+B	5	ReadyForQuery	 I
+F	54	Query	 "SET plpgsql.extra_warnings = 'shadowed_variables'"
+B	8	CommandComplete	 "SET"
+B	46	ParameterStatus	 "plpgsql.extra_warnings" "shadowed_variables"
+B	5	ReadyForQuery	 I
+F	19	Query	 "LOAD 'plpgsql'"
+B	9	CommandComplete	 "LOAD"
+B	46	ParameterStatus	 "plpgsql.extra_warnings" "shadowed_variables"
+B	36	ParameterStatus	 "plpgsql.variable_conflict" "error"
+B	5	ReadyForQuery	 I
+F	40	Query	 "SET plpgsql.extra_warnings = 'none'"
+B	8	CommandComplete	 "SET"
+B	32	ParameterStatus	 "plpgsql.extra_warnings" "none"
+B	5	ReadyForQuery	 I
+F	23	ChangeProtocolExtension	 "report_parameters" ""
+B	24	ChangeProtocolExtensionComplete	 "report_parameters" "" S
+B	5	ReadyForQuery	 I
+F	61	ChangeProtocolExtension	 "report_parameters" ""datestyle", Plpgsql.Variable_Conflict"
+B	59	ChangeProtocolExtensionComplete	 "report_parameters" "DateStyle,plpgsql.variable_conflict" S
+B	36	ParameterStatus	 "plpgsql.variable_conflict" "error"
 B	5	ReadyForQuery	 I
 F	23	ChangeProtocolExtension	 "report_parameters" ""
 B	24	ChangeProtocolExtensionComplete	 "report_parameters" "" S

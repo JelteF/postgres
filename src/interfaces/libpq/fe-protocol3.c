@@ -43,7 +43,9 @@
 	 (id) == PqMsg_NoticeResponse || \
 	 (id) == PqMsg_NotificationResponse || \
 	 (id) == PqMsg_RowDescription || \
-	 (id) == PqMsg_ParameterDescription)
+	 (id) == PqMsg_ParameterDescription || \
+	 (id) == PqMsg_ParameterStatus || \
+	 (id) == PqMsg_ChangeProtocolExtensionComplete)
 
 
 static void handleFatalError(PGconn *conn);

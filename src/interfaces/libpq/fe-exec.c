@@ -3528,6 +3528,18 @@ PQsendChangeProtocolExtension(PGconn *conn, const char *name, const char *value)
 	}
 
 	/*
+	 * For the extensions we know about, we know whether the server supports
+	 * them. Sending this message to a server that doesn't would make it close
+	 * the connection, so fail early instead.
+	 */
+	if (strcmp(name, "report_parameters") == 0 &&
+		conn->server_report_parameters == NULL)
+	{
+		libpq_append_conn_error(conn, "server does not support protocol extension \"%s\"", name);
+		return 0;
+	}
+
+	/*
 	 * The server responds with ReadyForQuery, just like for a simple Query.
 	 * So, like PQsendQuery, this doesn't fit into a pipeline.
 	 */

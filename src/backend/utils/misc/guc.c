@@ -236,6 +236,13 @@ static bool reporting_enabled;	/* true to enable GUC_REPORT and
 /* normalized value of the _pq_.report_parameters protocol extension */
 static char *report_parameters = NULL;
 
+/*
+ * The variable names in report_parameters, allocated in GUCMemoryContext. We
+ * keep the names, instead of only marking the existing variables, because a
+ * custom variable can be requested before it is defined.
+ */
+static List *report_parameter_names = NIL;
+
 static int	GUCNestLevel = 0;	/* 1 when in main transaction */
 
 
@@ -249,6 +256,8 @@ static void set_guc_source(struct config_generic *gconf, GucSource newsource);
 static void pg_timezone_abbrev_initialize(void);
 static void push_old_value(struct config_generic *gconf, GucAction action);
 static void ReportGUCOption(struct config_generic *record);
+static bool guc_name_in_list(List *names, const char *name);
+static void start_reporting_requested(struct config_generic *conf);
 
 /*
  * Returns true if changes to this variable should be reported to the client,
@@ -1108,6 +1117,9 @@ add_placeholder_variable(const char *name, int elevel)
 		guc_free(var);
 		return NULL;
 	}
+
+	if (guc_name_in_list(report_parameter_names, var->name))
+		start_reporting_requested(var);
 
 	return var;
 }
@@ -2562,48 +2574,85 @@ ReportChangedGUCOptions(void)
  * ones marked GUC_REPORT. Returns false if the list could not be parsed, in
  * which case nothing is changed.
  *
- * Unknown variables are left out instead of rejecting the whole list. A
- * client cannot know beforehand which variables exist on the server, e.g.
- * because those depend on the loaded extensions, so it's more useful to
- * report the ones that do exist. GetReportParameters returns the resulting
- * list, so the client can find out which ones are reported.
+ * Names of variables that don't exist are left out, instead of rejecting the
+ * whole list. A client cannot know beforehand which variables exist on the
+ * server, e.g. because those depend on the loaded extensions, so it's more
+ * useful to report the ones that do exist. An exception are valid custom
+ * variable names, those are kept. Such variables can still come into
+ * existence later, by being set or by loading the module that defines them,
+ * and then we start reporting them. GetReportParameters returns the resulting
+ * list, so the client can find out which ones can be reported.
  */
 bool
 SetReportParameters(const char *value)
 {
 	char	   *rawstring = pstrdup(value);
 	List	   *names;
-	List	   *confs = NIL;
+	List	   *kept_names = NIL;
+	List	   *new_names = NIL;
 	StringInfoData normalized;
 	char	   *new_value;
+	MemoryContext oldcontext;
 	HASH_SEQ_STATUS status;
 	GUCHashEntry *hentry;
 
-	if (!SplitIdentifierString(rawstring, ',', &names))
+	/*
+	 * Unlike SplitIdentifierString, this doesn't truncate long names. It also
+	 * doesn't downcase them, but that's fine because variable names are
+	 * case-insensitive anyway.
+	 */
+	if (!SplitGUCList(rawstring, ',', &names))
+	{
+		pfree(rawstring);
 		return false;
+	}
 
 	initStringInfo(&normalized);
 	foreach_ptr(char, name, names)
 	{
 		struct config_generic *conf = find_option(name, false, true, ERROR);
+		const char *kept_name;
 
-		/*
-		 * Variables that only superusers can see are never reported. Checking
-		 * whether the user is allowed to see them requires catalog access,
-		 * which isn't possible in all the places this is called from.
-		 */
-		if (!conf || (conf->flags & GUC_SUPERUSER_ONLY) ||
-			list_member_ptr(confs, conf))
+		if (conf)
+		{
+			/*
+			 * Variables that only superusers can see are never reported.
+			 * Checking whether the user is allowed to see them requires
+			 * catalog access, which isn't possible in all the places this is
+			 * called from.
+			 */
+			if (conf->flags & GUC_SUPERUSER_ONLY)
+				continue;
+
+			/* Use the canonical name, also if an old alias was used */
+			kept_name = conf->name;
+		}
+		else if (valid_custom_variable_name(name))
+			kept_name = name;
+		else
 			continue;
 
-		confs = lappend(confs, conf);
+		if (guc_name_in_list(kept_names, kept_name))
+			continue;
+		kept_names = lappend(kept_names, unconstify(char *, kept_name));
+
+		/*
+		 * Variable names never contain characters that would need quoting
+		 * when parsing the list back, i.e. commas, double quotes or
+		 * whitespace. So we don't quote them, which keeps the list easy to
+		 * use for clients.
+		 */
 		if (normalized.len > 0)
 			appendStringInfoChar(&normalized, ',');
-		appendStringInfoString(&normalized, quote_identifier(conf->name));
+		appendStringInfoString(&normalized, kept_name);
 	}
 
-	/* Allocate this before changing anything, in case we run out of memory */
+	/* Allocate these before changing anything, in case we run out of memory */
 	new_value = guc_strdup(ERROR, normalized.data);
+	oldcontext = MemoryContextSwitchTo(GUCMemoryContext);
+	foreach_ptr(char, name, kept_names)
+		new_names = lappend(new_names, pstrdup(name));
+	MemoryContextSwitchTo(oldcontext);
 
 	/* Stop reporting the variables that are no longer in the list */
 	hash_seq_init(&status, guc_hashtab);
@@ -2612,40 +2661,65 @@ SetReportParameters(const char *value)
 		struct config_generic *conf = hentry->gucvar;
 
 		if ((conf->status & GUC_REPORT_REQUESTED) &&
-			!list_member_ptr(confs, conf))
+			!guc_name_in_list(new_names, conf->name))
 			conf->status &= ~GUC_REPORT_REQUESTED;
 	}
 
-	/*
-	 * Start reporting the newly added variables. The client doesn't know
-	 * their current value yet, so we send it even if we reported it before.
-	 */
-	foreach_ptr(struct config_generic, conf, confs)
+	/* Start reporting the newly added variables that exist */
+	foreach_ptr(char, name, new_names)
 	{
-		if (conf->status & GUC_REPORT_REQUESTED)
-			continue;
+		struct config_generic *conf = find_option(name, false, true, ERROR);
 
-		conf->status |= GUC_REPORT_REQUESTED;
-		if (conf->flags & GUC_REPORT)
-			continue;
-
-		guc_free(conf->last_reported);
-		conf->last_reported = NULL;
-		if (!(conf->status & GUC_NEEDS_REPORT))
-		{
-			conf->status |= GUC_NEEDS_REPORT;
-			slist_push_head(&guc_report_list, &conf->report_link);
-		}
+		if (conf && !(conf->status & GUC_REPORT_REQUESTED))
+			start_reporting_requested(conf);
 	}
 
 	guc_free(report_parameters);
 	report_parameters = new_value;
+	list_free_deep(report_parameter_names);
+	report_parameter_names = new_names;
 
-	list_free(confs);
+	list_free(kept_names);
 	list_free(names);
 	pfree(normalized.data);
 	pfree(rawstring);
 	return true;
+}
+
+/*
+ * Returns true if the list contains the given variable name, comparing
+ * case-insensitively like variable lookups do.
+ */
+static bool
+guc_name_in_list(List *names, const char *name)
+{
+	foreach_ptr(char, listname, names)
+	{
+		if (guc_name_compare(listname, name) == 0)
+			return true;
+	}
+	return false;
+}
+
+/*
+ * Starts reporting a variable that the client asked for using the
+ * report_parameters protocol extension. The client doesn't know its current
+ * value yet, so we send it even if we reported it before.
+ */
+static void
+start_reporting_requested(struct config_generic *conf)
+{
+	conf->status |= GUC_REPORT_REQUESTED;
+	if (conf->flags & GUC_REPORT)
+		return;
+
+	guc_free(conf->last_reported);
+	conf->last_reported = NULL;
+	if (!(conf->status & GUC_NEEDS_REPORT))
+	{
+		conf->status |= GUC_NEEDS_REPORT;
+		slist_push_head(&guc_report_list, &conf->report_link);
+	}
 }
 
 /*
@@ -5020,6 +5094,9 @@ define_custom_variable(struct config_generic *variable)
 		 */
 		InitializeOneGUCOption(variable);
 		add_guc_variable(variable, ERROR);
+		if (!(variable->flags & GUC_SUPERUSER_ONLY) &&
+			guc_name_in_list(report_parameter_names, name))
+			start_reporting_requested(variable);
 		return;
 	}
 
@@ -5052,6 +5129,16 @@ define_custom_variable(struct config_generic *variable)
 	 * Remove the placeholder from any lists it's in, too.
 	 */
 	RemoveGUCFromLists(pHolder);
+
+	/*
+	 * If the client asked for the placeholder to be reported, keep reporting
+	 * the real variable. Do this before assigning the placeholder's values,
+	 * so that those get reported too. Superuser-only variables are not
+	 * reported, though, also if their placeholder was.
+	 */
+	if (!(variable->flags & GUC_SUPERUSER_ONLY) &&
+		guc_name_in_list(report_parameter_names, name))
+		start_reporting_requested(variable);
 
 	/*
 	 * Assign the string value(s) stored in the placeholder to the real
