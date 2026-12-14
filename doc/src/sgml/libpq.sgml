@@ -7200,7 +7200,10 @@ PGresult *PQchangeProtocolExtension(PGconn *conn, const char *name, const char *
       <literal>PGRES_COMMAND_OK</literal> if the server accepted the new
       value. If the server rejected it, the result has status
       <literal>PGRES_FATAL_ERROR</literal> and the previous value stays in
-      effect. This function cannot be used in pipeline mode.
+      effect. The reason for the rejection is not part of that result,
+      because the server sends it as a warning, which is passed to the
+      <link linkend="libpq-notice-processing">notice processor</link>.
+      This function cannot be used in pipeline mode.
      </para>
 
      <para>
