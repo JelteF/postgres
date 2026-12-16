@@ -726,10 +726,6 @@ jobs:
       - *ccache_restore_branch_step
       - *linux_prepare_workspace_step
 
-      # The pytest suites load the asan-instrumented libpq into an
-      # uninstrumented python via dlopen(), which the asan runtime refuses
-      # unless it's the very first library in the process. The pytest-asan
-      # wrapper LD_PRELOADs the runtime to make that so.
       - name: Configure
         shell: *su_postgres_shell
         run: |
@@ -738,7 +734,6 @@ jobs:
             -Duuid=e2fs \
             --buildtype=debug \
             -Dllvm=enabled \
-            -DPYTEST="$(pwd)/src/tools/ci/pytest-asan" \
             build
 
       - name: Build
@@ -748,8 +743,14 @@ jobs:
       - *ccache_decide_save_step
       - *ccache_save_step
 
+      # The pytest suites load the asan-instrumented libpq into an
+      # uninstrumented python via dlopen(). The asan runtime refuses that
+      # unless it's the first library in the process, and it can only intercept
+      # malloc() and friends if it is, so preload it.
       - name: Test world
         shell: *su_postgres_shell
+        env:
+          ADDITIONAL_SETUP: export LD_PRELOAD="$(gcc -print-file-name=libasan.so)"
         run: *meson_test_world_cmd
 
       - *linux_collect_cores_step
