@@ -568,7 +568,7 @@ jobs:
     if: *linux_job_if
     runs-on: ${{ needs.setup.outputs.runs_on_linux }}
     container:
-      image: ${{ format(needs.setup.outputs.container_image, 'linux-meson-32') }}
+      image: ghcr.io/jeltef/pg-vm-images/linux-32bit-image-test/linux_debian_ci/trixie/linux-meson-32-native:latest
       options: *linux_container_options
     timeout-minutes: 60
     env: *linux_env
