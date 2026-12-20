@@ -4,6 +4,11 @@ tests += {
   'name': 'test_misc',
   'sd': meson.current_source_dir(),
   'bd': meson.current_build_dir(),
+  'pytest': {
+    'tests': [
+      'pyt/test_099_conn_bench.py',
+    ],
+  },
   'tap': {
     'env': {
        'enable_injection_points': get_option('injection_points') ? 'yes' : 'no',
@@ -26,6 +31,7 @@ tests += {
       't/015_temp_schema_exit_deferrable.pl',
       't/016_heap_scan_stream.pl',
       't/017_toast_oid_reuse.pl',
+      't/099_conn_bench.pl',
     ],
     # The injection points are cluster-wide, so disable installcheck
     'runningcheck': false,

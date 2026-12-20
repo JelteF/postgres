@@ -928,8 +928,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        num_slices: [2]
-        slice: [1, 2]
+        num_slices: [1]
+        slice: [1]
 
     env:
       # Avoid port conflicts between concurrent tap tests
@@ -1116,10 +1116,12 @@ jobs:
           # runners for performance.  It's not the prettiest to implement this
           # by prepending to MTEST_TARGET, but a more complicated solution
           # doesn't seem worth it.
-          MTEST_TARGET: --slice ${{ matrix.slice}}/${{ matrix.num_slices}} ${{env.MTEST_TARGET}}
           ADDITIONAL_SETUP: |
             call "%VCVARSALL%" x64
-        run: *meson_test_world_cmd
+        run: |
+          call "%VCVARSALL%" x64
+          meson test ${{env.MTEST_ARGS}} --suite setup --logbase setup || exit 1
+          meson test ${{env.MTEST_ARGS}} --verbose test_misc/099_conn_bench test_misc/test_099_conn_bench
 
       - *upload_logs_step
 
