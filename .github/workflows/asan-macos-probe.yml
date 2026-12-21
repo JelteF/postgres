@@ -1,0 +1,59 @@
+name: asan macos probe
+on: push
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: macos-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v6
+      - uses: astral-sh/setup-uv@v7
+      - name: Tools and Pythons
+        shell: bash
+        run: |
+          set -ex
+          uv tool install meson
+          uv tool install ninja
+          uv venv -q --python-preference only-managed --python 3.13 uvvenv
+          uv pip install -q --python uvvenv/bin/python pytest
+          /opt/homebrew/bin/python3 -m venv brewvenv
+          brewvenv/bin/pip install -q pytest
+          uvvenv/bin/python -c "import sys, sysconfig; print('uv', sys.executable, sysconfig.get_config_var('PYTHONFRAMEWORK'))"
+          brewvenv/bin/python -c "import sys, sysconfig; print('brew', sys.executable, sysconfig.get_config_var('PYTHONFRAMEWORK'))"
+      - name: Build
+        shell: bash
+        run: |
+          set -ex
+          meson setup build -Db_sanitize=address -Dpytest=enabled -Dicu=disabled \
+            -DPYTEST="$PWD/uvvenv/bin/pytest"
+          ninja -C build
+          grep -E '^(CFLAGS|LDFLAGS) =' build/src/Makefile.global
+      - name: Tests
+        shell: bash
+        run: |
+          set +e
+          for v in uvvenv brewvenv; do
+            meson configure build -DPYTEST="$PWD/$v/bin/pytest"
+            meson test -C build --print-errorlogs --suite setup \
+              --suite test_json_parser --suite amcheck --suite test_aio \
+              > "$v.log" 2>&1
+            echo "=== $v exit=$?"
+            grep -E '^(Ok|Fail|Skipped|Timeout):|FAIL|ERROR|AddressSanitizer|Interceptors|preload-asan|framework' "$v.log" | head -40
+            cp build/meson-logs/testlog.txt "testlog-$v.txt"
+          done
+          pgc=$(find build/tmp_install -path '*bin/pg_config' | head -n 1)
+          echo "pg_config: $pgc"
+          for v in uvvenv brewvenv; do
+            echo "=== CDLL(None) check $v"
+            PG_CONFIG="$pgc" src/test/pytest/preload-asan "$v/bin/python" -c \
+              "import ctypes, os; print('DYLD_INSERT_LIBRARIES', os.environ.get('DYLD_INSERT_LIBRARIES')); print('runtime found', hasattr(ctypes.CDLL(None), '__sanitizer_set_report_fd'))"
+          done
+          exit 0
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: logs
+          path: |
+            *.log
+            testlog-*.txt
