@@ -619,6 +619,133 @@ hash_create(const char *tabname, int64 nelem, const HASHCTL *info, int flags)
 }
 
 /*
+ * Choose between HASH_STRINGS and HASH_BLOBS for a hash table that is created
+ * through the hash_make() macros without a custom hash function.
+ *
+ * These are errors instead of assertions, because they are cheap and that
+ * way an extension that is only ever built without assertions finds out too.
+ */
+static int
+hash_key_flag(const char *tabname, HashKeyKind key_kind, int keytype)
+{
+	if (keytype != 0 && keytype != HASH_STRINGS && keytype != HASH_BLOBS)
+		elog(ERROR, "keytype of hash table \"%s\" must be HASH_STRINGS or HASH_BLOBS",
+			 tabname);
+
+	switch (key_kind)
+	{
+		case HASH_KEY_KIND_CHAR_ARRAY:
+
+			/*
+			 * A char array can hold a string or binary data, and getting it
+			 * wrong either way gives a hash table that silently misbehaves.
+			 * So we refuse to guess.
+			 */
+			if (keytype == 0)
+				elog(ERROR, "hash table \"%s\" has a char array as key, so it requires .keytype = HASH_STRINGS or .keytype = HASH_BLOBS",
+					 tabname);
+			return keytype;
+
+		case HASH_KEY_KIND_NAME:
+			if (keytype == HASH_BLOBS)
+				elog(ERROR, "hash table \"%s\" has a NameData as key, which cannot use HASH_BLOBS",
+					 tabname);
+			return HASH_STRINGS;
+
+		case HASH_KEY_KIND_BINARY:
+			if (keytype == HASH_STRINGS)
+				elog(ERROR, "hash table \"%s\" has a key that is not a string, so it cannot use HASH_STRINGS",
+					 tabname);
+			return HASH_BLOBS;
+	}
+
+	pg_unreachable();
+}
+
+/*
+ * hash_opts_init -- initialize HASHCTL and flags from HASHOPTS
+ *
+ * For code that takes HASHOPTS but needs to call hash_create() itself.
+ */
+void
+hash_opts_init(HASHCTL *ctl, int *flags, const char *tabname,
+			   Size keysize, Size entrysize, HashKeyKind key_kind,
+			   const HASHOPTS *opts)
+{
+	MemSet(ctl, 0, sizeof(*ctl));
+	ctl->keysize = keysize;
+	ctl->entrysize = entrysize;
+
+	*flags = HASH_ELEM;
+
+	if (opts == NULL)
+	{
+		*flags |= hash_key_flag(tabname, key_kind, 0);
+		return;
+	}
+
+	if (opts->hash != NULL)
+	{
+		/* keytype only selects the default hash function */
+		Assert(opts->keytype == 0);
+		ctl->hash = opts->hash;
+		*flags |= HASH_FUNCTION;
+	}
+	else
+	{
+		*flags |= hash_key_flag(tabname, key_kind, opts->keytype);
+	}
+
+	if (opts->match != NULL)
+	{
+		ctl->match = opts->match;
+		*flags |= HASH_COMPARE;
+	}
+
+	if (opts->keycopy != NULL)
+	{
+		ctl->keycopy = opts->keycopy;
+		*flags |= HASH_KEYCOPY;
+	}
+
+	if (opts->alloc != NULL)
+	{
+		ctl->alloc = opts->alloc;
+		*flags |= HASH_ALLOC;
+	}
+
+	if (opts->num_partitions > 0)
+	{
+		ctl->num_partitions = opts->num_partitions;
+		*flags |= HASH_PARTITION;
+	}
+
+	if (opts->fixed_size)
+		*flags |= HASH_FIXED_SIZE;
+}
+
+/*
+ * hash_make_impl -- implementation of the hash_make() and hashset_make()
+ * macros, see hsearch.h.
+ */
+HTAB *
+hash_make_impl(const char *tabname, int64 nelem,
+			   Size keysize, Size entrysize,
+			   HashKeyKind key_kind,
+			   HASHOPTS opts)
+{
+	HASHCTL		ctl;
+	int			flags;
+
+	hash_opts_init(&ctl, &flags, tabname, keysize, entrysize, key_kind, &opts);
+
+	ctl.hcxt = opts.mcxt ? opts.mcxt : CurrentMemoryContext;
+	flags |= HASH_CONTEXT;
+
+	return hash_create(tabname, nelem, &ctl, flags);
+}
+
+/*
  * Set default HASHHDR parameters.
  */
 static void
@@ -1839,7 +1966,7 @@ AtEOXact_HashTables(bool isCommit)
 
 		for (i = 0; i < num_seq_scans; i++)
 		{
-			elog(WARNING, "leaked hash_seq_search scan for hash table %p",
+			elog(WARNING, "leaked hash_seq_search/foreach_hash scan for hash table %p",
 				 seq_scan_tables[i]);
 		}
 	}
@@ -1862,7 +1989,7 @@ AtEOSubXact_HashTables(bool isCommit, int nestDepth)
 		if (seq_scan_level[i] >= nestDepth)
 		{
 			if (isCommit)
-				elog(WARNING, "leaked hash_seq_search scan for hash table %p",
+				elog(WARNING, "leaked hash_seq_search/foreach_hash scan for hash table %p",
 					 seq_scan_tables[i]);
 			seq_scan_tables[i] = seq_scan_tables[num_seq_scans - 1];
 			seq_scan_level[i] = seq_scan_level[num_seq_scans - 1];

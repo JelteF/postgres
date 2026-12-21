@@ -107,6 +107,7 @@ AlterTSDictionaryStmt
 AlterTableCmd
 AlterTableMoveAllStmt
 AlterTablePass
+AlterTableQueue
 AlterTableSpaceOptionsStmt
 AlterTableStmt
 AlterTableType
@@ -1194,6 +1195,7 @@ HASHBUCKET
 HASHCTL
 HASHELEMENT
 HASHHDR
+HASHOPTS
 HASHSEGMENT
 HASH_SEQ_STATUS
 HE
@@ -1227,6 +1229,7 @@ HashJoinState
 HashJoinTable
 HashJoinTableData
 HashJoinTuple
+HashKeyKind
 HashMemoryChunk
 HashMetaPage
 HashMetaPageData
@@ -1825,6 +1828,7 @@ NestLoopState
 NestPath
 NewColumnValue
 NewConstraint
+NewPubRel
 NextSampleBlock_function
 NextSampleTuple_function
 NextValueExpr
@@ -1870,6 +1874,7 @@ ObjectAccessType
 ObjectAddress
 ObjectAddressAndFlags
 ObjectAddressExtra
+ObjectAddressIndexEntry
 ObjectAddressStack
 ObjectAddresses
 ObjectPropertyType
@@ -1897,6 +1902,7 @@ OpFamilyMember
 OpFamilyOpFuncGroup
 OpIndexInterpretation
 OpclassInfo
+OpenedTable
 Operator
 OperatorElement
 OpfamilyInfo
