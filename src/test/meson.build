@@ -26,3 +26,35 @@ if icu.found()
 endif
 
 subdir('perl')
+
+# Installed so that extensions can run pytest suites with PGXS.
+# pyproject.toml goes to the top of the pgxs directory, because its pythonpath
+# setting is relative to its own location.
+install_data(
+  meson.project_source_root() / 'pyproject.toml',
+  install_dir: dir_pgxs)
+
+install_data(
+  'pytest/pgtap.py',
+  install_dir: dir_pgxs / 'src/test/pytest')
+
+install_data(
+  'pytest/pgpyt/__init__.py',
+  'pytest/pgpyt/_env.py',
+  'pytest/pgpyt/bins.py',
+  'pytest/pgpyt/fixtures.py',
+  'pytest/pgpyt/paths.py',
+  'pytest/pgpyt/portlock.py',
+  'pytest/pgpyt/proc.py',
+  'pytest/pgpyt/server.py',
+  'pytest/pgpyt/util.py',
+  'pytest/pgpyt/wait.py',
+  install_dir: dir_pgxs / 'src/test/pytest/pgpyt')
+
+install_data(
+  'pytest/libpq/__init__.py',
+  'pytest/libpq/_bindings.py',
+  'pytest/libpq/_conversions.py',
+  'pytest/libpq/_core.py',
+  'pytest/libpq/errors.py',
+  install_dir: dir_pgxs / 'src/test/pytest/libpq')
