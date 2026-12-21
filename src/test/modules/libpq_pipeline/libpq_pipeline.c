@@ -1489,6 +1489,227 @@ test_protocol_version(PGconn *conn)
 	PQconninfoFree(opts);
 }
 
+/*
+ * Open a new connection with the same options as the given one, plus the
+ * given extra options, which override the existing ones.
+ */
+static PGconn *
+connect_with_options(PGconn *conn, const char *const *extra_keywords,
+					 const char *const *extra_vals)
+{
+	PQconninfoOption *opts = PQconninfo(conn);
+	const char **keywords;
+	const char **vals;
+	int			nopts = 0;
+	int			nextra = 0;
+	int			i = 0;
+	PGconn	   *newconn;
+
+	for (PQconninfoOption *opt = opts; opt->keyword != NULL; ++opt)
+		nopts++;
+	while (extra_keywords[nextra] != NULL)
+		nextra++;
+
+	keywords = pg_malloc0_array(const char *, nopts + nextra + 1);
+	vals = pg_malloc0_array(const char *, nopts + nextra + 1);
+
+	for (PQconninfoOption *opt = opts; opt->keyword != NULL; ++opt)
+	{
+		if (!opt->val)
+			continue;
+		keywords[i] = opt->keyword;
+		vals[i] = opt->val;
+		i++;
+	}
+	for (int j = 0; j < nextra; j++)
+	{
+		keywords[i] = extra_keywords[j];
+		vals[i] = extra_vals[j];
+		i++;
+	}
+
+	newconn = PQconnectdbParams(keywords, vals, false);
+
+	pg_free(keywords);
+	pg_free(vals);
+	PQconninfoFree(opts);
+	return newconn;
+}
+
+static void
+expect_report_parameters(PGconn *conn, const char *expected)
+{
+	const char *value = PQreportParameters(conn);
+
+	if (expected == NULL && value != NULL)
+		pg_fatal("expected report_parameters to be unsupported, got \"%s\"",
+				 value);
+	if (expected != NULL && (value == NULL || strcmp(value, expected) != 0))
+		pg_fatal("expected report_parameters to be \"%s\", got \"%s\"",
+				 expected, value ? value : "(null)");
+}
+
+static void
+expect_parameter_status(PGconn *conn, const char *name, const char *expected)
+{
+	const char *value = PQparameterStatus(conn, name);
+
+	if (expected == NULL && value != NULL)
+		pg_fatal("expected no ParameterStatus for \"%s\", got \"%s\"",
+				 name, value);
+	if (expected != NULL && (value == NULL || strcmp(value, expected) != 0))
+		pg_fatal("expected ParameterStatus \"%s\" to be \"%s\", got \"%s\"",
+				 name, expected, value ? value : "(null)");
+}
+
+static void
+exec_expect(PGconn *conn, const char *query, ExecStatusType expected)
+{
+	PGresult   *res = PQexec(conn, query);
+
+	if (PQresultStatus(res) != expected)
+		pg_fatal("\"%s\" returned %s, expected %s: %s", query,
+				 PQresStatus(PQresultStatus(res)), PQresStatus(expected),
+				 PQerrorMessage(conn));
+	PQclear(res);
+}
+
+static PGconn *
+connect_report_parameters(PGconn *conn, const char *value)
+{
+	const char *const keywords[] = {"report_parameters", NULL};
+	const char *const vals[] = {value, NULL};
+	PGconn	   *newconn = connect_with_options(conn, keywords, vals);
+
+	if (PQstatus(newconn) != CONNECTION_OK)
+		pg_fatal("connection failed: %s", PQerrorMessage(newconn));
+	return newconn;
+}
+
+/*
+ * Test the report_parameters protocol extension. Note that ParameterStatus
+ * values don't include units, just like for the parameters that are always
+ * reported.
+ */
+static void
+test_report_parameters(PGconn *conn)
+{
+	PGconn	   *conn2;
+
+	fprintf(stderr, "report parameters...");
+
+	/* libpq only requests it when report_parameters is set */
+	expect_report_parameters(conn, NULL);
+	expect_parameter_status(conn, "work_mem", NULL);
+
+	/*
+	 * Unknown, superuser-only and duplicate names are ignored.
+	 * PQreportParameters returns the list as requested.
+	 */
+	conn2 = connect_report_parameters(conn,
+									  "work_mem, nonexistent, data_directory, Work_Mem, \"lock_timeout\"");
+	expect_report_parameters(conn2,
+							 "work_mem, nonexistent, data_directory, Work_Mem, \"lock_timeout\"");
+	expect_parameter_status(conn2, "work_mem", "4096");
+	expect_parameter_status(conn2, "lock_timeout", "0");
+	expect_parameter_status(conn2, "nonexistent", NULL);
+	expect_parameter_status(conn2, "data_directory", NULL);
+	expect_parameter_status(conn2, "statement_timeout", NULL);
+
+	/* Changes are reported, including the ones caused by a rollback */
+	exec_expect(conn2, "SET work_mem = '5MB'", PGRES_COMMAND_OK);
+	expect_parameter_status(conn2, "work_mem", "5120");
+	exec_expect(conn2, "BEGIN", PGRES_COMMAND_OK);
+	exec_expect(conn2, "SET LOCAL work_mem = '6MB'", PGRES_COMMAND_OK);
+	expect_parameter_status(conn2, "work_mem", "6144");
+	exec_expect(conn2, "ROLLBACK", PGRES_COMMAND_OK);
+	expect_parameter_status(conn2, "work_mem", "5120");
+	exec_expect(conn2, "SET statement_timeout = '1min'", PGRES_COMMAND_OK);
+	expect_parameter_status(conn2, "statement_timeout", NULL);
+	PQfinish(conn2);
+
+	/*
+	 * Custom variables that don't exist yet are kept, and are reported once
+	 * they get set or once the module that defines them gets loaded. This
+	 * uses plpgsql, which isn't loaded into a new session yet. Names are
+	 * case-insensitive.
+	 */
+	conn2 = connect_report_parameters(conn,
+									  "Plpgsql.Variable_Conflict,plpgsql.extra_warnings,myext.foo");
+	expect_parameter_status(conn2, "plpgsql.variable_conflict", NULL);
+	expect_parameter_status(conn2, "plpgsql.extra_warnings", NULL);
+	expect_parameter_status(conn2, "myext.foo", NULL);
+	exec_expect(conn2, "SET myext.foo = 'a'", PGRES_COMMAND_OK);
+	expect_parameter_status(conn2, "myext.foo", "a");
+	exec_expect(conn2, "SET plpgsql.extra_warnings = 'shadowed_variables'",
+				PGRES_COMMAND_OK);
+	expect_parameter_status(conn2, "plpgsql.extra_warnings", "shadowed_variables");
+	exec_expect(conn2, "LOAD 'plpgsql'", PGRES_COMMAND_OK);
+	expect_parameter_status(conn2, "plpgsql.variable_conflict", "error");
+	exec_expect(conn2, "SET plpgsql.extra_warnings = 'none'", PGRES_COMMAND_OK);
+	expect_parameter_status(conn2, "plpgsql.extra_warnings", "none");
+	PQfinish(conn2);
+
+	/* An invalid value in the connection string fails the connection */
+	{
+		const char *const keywords[] = {"report_parameters", NULL};
+		const char *const vals[] = {"\"unterminated", NULL};
+
+		conn2 = connect_with_options(conn, keywords, vals);
+		if (PQstatus(conn2) != CONNECTION_BAD)
+			pg_fatal("connecting with an invalid report_parameters should have failed");
+		if (strstr(PQerrorMessage(conn2), "invalid value for protocol extension") == NULL)
+			pg_fatal("unexpected error message: %s", PQerrorMessage(conn2));
+		PQfinish(conn2);
+	}
+
+	/* With protocol version 3.0, PQreportParameters returns NULL */
+	{
+		const char *const keywords[] = {"max_protocol_version", NULL};
+		const char *const vals[] = {"3.0", NULL};
+
+		conn2 = connect_with_options(conn, keywords, vals);
+		if (PQstatus(conn2) != CONNECTION_OK)
+			pg_fatal("connection failed: %s", PQerrorMessage(conn2));
+		expect_report_parameters(conn2, NULL);
+		PQfinish(conn2);
+	}
+
+	/* Requesting it with protocol version 3.0 is an error */
+	{
+		const char *const keywords[] = {"max_protocol_version", "report_parameters", NULL};
+		const char *const vals[] = {"3.0", "work_mem", NULL};
+
+		conn2 = connect_with_options(conn, keywords, vals);
+		if (PQstatus(conn2) != CONNECTION_BAD)
+			pg_fatal("connecting with report_parameters and protocol version 3.0 should have failed");
+		if (strstr(PQerrorMessage(conn2), "requires \"max_protocol_version\"") == NULL)
+			pg_fatal("unexpected error message: %s", PQerrorMessage(conn2));
+		PQfinish(conn2);
+	}
+
+	/* Values longer than libpq's limit for "short" messages are reported */
+	{
+		char	   *query = pg_malloc(40000 + 100);
+		char	   *xs = pg_malloc(40000 + 1);
+		const char *value;
+
+		conn2 = connect_report_parameters(conn, "myext.long");
+		memset(xs, 'x', 40000);
+		xs[40000] = '\0';
+		sprintf(query, "SET myext.long = '%s'", xs);
+		exec_expect(conn2, query, PGRES_COMMAND_OK);
+		pg_free(query);
+		pg_free(xs);
+		value = PQparameterStatus(conn2, "myext.long");
+		if (value == NULL || strlen(value) != 40000)
+			pg_fatal("expected a 40000 byte ParameterStatus for \"myext.long\"");
+		PQfinish(conn2);
+	}
+
+	fprintf(stderr, "ok\n");
+}
+
 /* Notice processor: print notices, and count how many we got */
 static void
 notice_processor(void *arg, const char *message)
@@ -2172,6 +2393,7 @@ print_test_list(void)
 	printf("pipelined_insert\n");
 	printf("prepared\n");
 	printf("protocol_version\n");
+	printf("report_parameters\n");
 	printf("simple_pipeline\n");
 	printf("singlerow\n");
 	printf("transaction\n");
@@ -2288,6 +2510,8 @@ main(int argc, char **argv)
 		test_prepared(conn);
 	else if (strcmp(testname, "protocol_version") == 0)
 		test_protocol_version(conn);
+	else if (strcmp(testname, "report_parameters") == 0)
+		test_report_parameters(conn);
 	else if (strcmp(testname, "simple_pipeline") == 0)
 		test_simple_pipeline(conn);
 	else if (strcmp(testname, "singlerow") == 0)
