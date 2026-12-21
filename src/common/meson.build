@@ -65,11 +65,13 @@ common_kwlist = custom_target('kwlist',
 generated_sources += common_kwlist
 common_sources += common_kwlist
 
-# The code imported from Ryu gets a pass on declaration-after-statement,
-# in order to keep it more closely aligned with its upstream.
+# The code imported from Ryu and fpfmt gets a pass on
+# declaration-after-statement, in order to keep it more closely aligned with
+# its upstream.
 ryu_sources = files(
   'd2s.c',
   'f2s.c',
+  'uscale.c',
 )
 ryu_cflags = []
 
