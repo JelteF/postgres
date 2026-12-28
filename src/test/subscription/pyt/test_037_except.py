@@ -9,10 +9,6 @@ exclusion list, and a table excluded by one publication is still replicated if
 another publication includes it.
 """
 
-import contextlib
-
-from pgpyt.libpq import LibpqError
-
 
 def test_except(create_pg):
     publisher = create_pg("publisher", allows_streaming="logical")
@@ -121,9 +117,15 @@ def test_except(create_pg):
             "SELECT slot_name FROM pg_replication_slot_advance('test_slot', pg_current_wal_lsn())"
         )
         publisher.sql("INSERT INTO root1 VALUES (2), (102)")
-        publisher.sql(
-            "SELECT count(*) = 0 FROM pg_logical_slot_get_binary_changes('test_slot', NULL, "
-            "NULL, 'proto_version', '1', 'publication_names', 'tap_pub_part')"
+        assert (
+            publisher.sql(
+                "SELECT count(*) = 0 FROM pg_logical_slot_get_binary_changes('test_slot', NULL, "
+                "NULL, 'proto_version', '1', 'publication_names', 'tap_pub_part')"
+            )
+            is True
+        ), (
+            "no changes for the partitioned table in the EXCEPT clause are present "
+            f"in the slot (publish_via_partition_root = {pubviaroot})"
         )
         publisher.wait_for_catchup("tap_sub_part")
         for table in ("root1", "part1", "part2", "part2_1"):
@@ -152,26 +154,19 @@ def test_except(create_pg):
     assert subscriber.sql("SELECT * FROM tab1 ORDER BY a") == [1, 2], (
         "replication of a table excluded by one publication but included by another"
     )
+    subscriber.sql_batch("DROP SUBSCRIPTION tap_sub", "TRUNCATE tab1")
     publisher.sql_batch("DROP PUBLICATION tap_pub2", "TRUNCATE tab1")
-    subscriber.sql("TRUNCATE tab1")
 
-    # Excluded by pub1's EXCEPT but included by pub2 FOR ALL TABLES. tap_sub
-    # still exists from the previous step (the Perl test ignores the resulting
-    # "already exists" error), so the recreated tap_pub2 is picked up.
+    # Excluded by pub1's EXCEPT but included by pub2 FOR ALL TABLES.
     publisher.sql_batch(
         "CREATE PUBLICATION tap_pub2 FOR ALL TABLES", "INSERT INTO tab1 VALUES(1)"
     )
-    with contextlib.suppress(LibpqError):
-        subscriber.sql(
-            f"CREATE SUBSCRIPTION tap_sub CONNECTION '{connstr}' PUBLICATION tap_pub1, tap_pub2"
-        )
+    subscriber.sql(
+        f"CREATE SUBSCRIPTION tap_sub CONNECTION '{connstr}' PUBLICATION tap_pub1, tap_pub2"
+    )
     subscriber.wait_for_subscription_sync(publisher, "tap_sub")
     publisher.sql("INSERT INTO tab1 VALUES(2)")
     publisher.wait_for_catchup("tap_sub")
     assert subscriber.sql("SELECT * FROM tab1 ORDER BY a") == [1, 2], (
         "replication of a table excluded by one publication but included by another"
     )
-
-    subscriber.sql("DROP SUBSCRIPTION tap_sub")
-    publisher.sql("DROP PUBLICATION tap_pub1")
-    publisher.sql("DROP PUBLICATION tap_pub2")
