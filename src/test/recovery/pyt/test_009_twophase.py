@@ -11,8 +11,23 @@ across a standby restart, prepared transactions containing DDL, and the
 StartupSUBTRANS path.
 """
 
+import re
+
 from pgpyt._env import pg_test_timeout_default
 from pgpyt.bins import pgbench
+
+# Recovery of prepared transactions logs only a summary line at LOG level; the
+# per-transaction "recovering prepared transaction" lines are DEBUG only.
+RECOVERED_ANY = r"LOG:  (?:[A-Z0-9]{5}: )?recovered \d+ prepared transaction"
+RECOVERING_ONE = r"LOG:  (?:[A-Z0-9]{5}: )?recovering prepared transaction "
+
+
+def recovered(n):
+    plural = "" if n == 1 else "s"
+    return (
+        rf"(?m)LOG:  (?:[A-Z0-9]{{5}}: )?recovered {n} prepared transaction{plural}\r?$"
+    )
+
 
 # Final expected contents of t_009_tbl, in id order. The "issued to <node>"
 # message records which node was primary when the row's transaction ran.
@@ -47,6 +62,9 @@ def test_twophase(create_pg, tmp_path):
         "london",
         allows_streaming=True,
         conf={"max_prepared_transactions": 10, "log_checkpoints": True},
+    )
+    assert not re.search(RECOVERED_ANY, london.log_since(0)), (
+        "No prepared transactions at startup"
     )
     backup = london.backup("london_backup")
     paris = create_pg(
@@ -85,8 +103,11 @@ def test_twophase(create_pg, tmp_path):
     # WAL replay happens and 2PC state is rebuilt from the twophase files.
     prepare_two(primary, 1, 2, "xact_009_1")
     prepare_two(primary, 3, 4, "xact_009_2")
-    primary.stop()
-    primary.start()
+    with (
+        primary.log_contains(recovered(2)),
+        primary.log_contains(RECOVERING_ONE, times=0),
+    ):
+        primary.restart()
     primary.sql("COMMIT PREPARED 'xact_009_1'")
     primary.sql("ROLLBACK PREPARED 'xact_009_2'")
 
@@ -136,12 +157,20 @@ def test_twophase(create_pg, tmp_path):
     # Prepared transactions can be committed on a promoted standby.
     prepare_two(primary, 21, 22, "xact_009_10")
     primary.stop()
+    log_offset = standby.current_log_position()
     standby.promote()
     primary, standby = standby, primary  # paris is now primary
     # london is down, so this commit cannot wait for synchronous replication.
     with primary.connect() as c:
         c.sql("SET synchronous_commit = off")
         c.sql("COMMIT PREPARED 'xact_009_10'")
+    log = primary.log_since(log_offset)
+    assert re.search(recovered(1), log), (
+        "Prepared transaction recovery logging after promotion"
+    )
+    assert not re.search(RECOVERING_ONE, log), (
+        "Prepared transaction recovery logging after promotion"
+    )
     standby.enable_streaming(primary)
     standby.start()
 
