@@ -243,6 +243,10 @@ class PostgresServer:
         self.pid: int | None = None
         # Set by stop_running_servers_immediately().
         self._stopped_immediately = False
+        # Whether the last start failed, while a postmaster was still running.
+        # That one may well exit on its own afterwards, e.g. a server a test
+        # expects to fail during recovery, which isn't a crash.
+        self._start_failed = False
 
         # Unix sockets aren't supported on every Windows version, so there
         # they're only used when PG_TEST_USE_UNIX_SOCKETS is set, as in CI.
@@ -988,6 +992,7 @@ class PostgresServer:
                 # failed restart can leave none. Look at what's actually there,
                 # so that stop() neither misses nor tries to stop a postmaster.
                 self.pid = self._running_postmaster_pid()
+                self._start_failed = True
 
             self._update_running_servers()
             raise
@@ -998,6 +1003,7 @@ class PostgresServer:
             self.pid = None
         elif "start" in args or "restart" in args:
             self.pid = self._read_postmaster_pid()
+            self._start_failed = False
         self._update_running_servers()
 
         # When this applied a config edit made during a test (see
@@ -1522,10 +1528,23 @@ class PostgresServer:
         """
         if self.pid is None:
             return
-        if self._stopped_immediately:
+        if self._stopped_immediately or (
+            self._start_failed and not portlock.pid_is_running(self.pid)
+        ):
             self.pid = None
+            self._update_running_servers()
             return
         self.pg_ctl("stop", "--mode", mode)
+
+    def crashed(self) -> bool:
+        """Whether a postmaster that should be running is gone, without
+        pgpyt having stopped it. One whose start failed isn't expected to
+        keep running, so its exit doesn't count."""
+        return (
+            self.pid is not None
+            and not self._start_failed
+            and not portlock.pid_is_running(self.pid)
+        )
 
     def log_content(self) -> str:
         """Return log content from the current context's start position."""

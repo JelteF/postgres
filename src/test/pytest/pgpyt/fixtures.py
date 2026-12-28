@@ -15,7 +15,7 @@ from typing import Any
 
 import pytest
 
-from . import _asan, _signals, portlock
+from . import _asan, _signals
 from ._env import clean_libpq_environment, pg_test_timeout_default, set_test_locale
 from .libpq import Libpq, PGconn
 from .libpq.errors import (
@@ -82,11 +82,16 @@ def pytest_configure(config: pytest.Config) -> None:
 
 
 def _filter_target(line: str) -> tuple[str, str]:
-    """The message and category fields of a warning filter, which together
-    say which warnings it's about."""
-    fields = [f.strip() for f in line.split(":")]
-    fields += [""] * (3 - len(fields))
-    return fields[1], fields[2]
+    """The message and category of a warning filter, which together say
+    which warnings it applies to.
+
+    A filter has the form "action:message:category:module:lineno", where
+    the fields after the action can be left out.
+    """
+    fields = line.split(":")
+    message = fields[1].strip() if len(fields) > 1 else ""
+    category = fields[2].strip() if len(fields) > 2 else ""
+    return message, category
 
 
 def _servers_used_by(item: pytest.Item) -> list[PostgresServer]:
@@ -115,11 +120,7 @@ class _CrashCheck:
     # trylast, so that it runs after the test itself, and only if that passed.
     @pytest.hookimpl(trylast=True)
     def pytest_runtest_call(self, item: pytest.Item) -> None:
-        crashed = [
-            s.name
-            for s in _servers_used_by(item)
-            if s.pid is not None and not portlock.pid_is_running(s.pid)
-        ]
+        crashed = [s.name for s in _servers_used_by(item) if s.crashed()]
         if crashed:
             pytest.fail(
                 f"server {', '.join(crashed)} is no longer running, so it "
