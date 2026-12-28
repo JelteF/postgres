@@ -153,6 +153,15 @@ def test_query_identifier_not_logged(pg):
     assert not re.search(r"Query Identifier:", log)
 
 
+def test_explain_buffers_without_analyze(pg):
+    # The plan is started but never run, and log_analyze still logs it as if it
+    # had been analyzed, so the index scan must show zero index searches.
+    log = query_log(
+        pg, "EXPLAIN (BUFFERS) SELECT * FROM pg_proc WHERE proname = 'int4pl';"
+    )
+    assert re.search(r"Index Searches: 0", log)
+
+
 def test_json_format(pg):
     log = query_log(
         pg,
