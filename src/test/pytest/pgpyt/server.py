@@ -481,9 +481,9 @@ class PostgresServer:
         return pid if portlock.pid_is_running(pid) else None
 
     def is_running(self) -> bool:
-        """Whether the postmaster looks to be running, based on the presence of
-        its postmaster.pid file (pg_ctl removes it on a clean stop)."""
-        return (self.datadir / "postmaster.pid").exists()
+        """Whether the postmaster pgpyt started is still running. Not based on
+        postmaster.pid, because a crashed postmaster leaves that behind."""
+        return self.pid is not None and portlock.pid_is_running(self.pid)
 
     def reload(self) -> None:
         """Reload postgresql.conf and pg_hba.conf via ``pg_ctl reload`` (SIGHUP).
@@ -1526,24 +1526,23 @@ class PostgresServer:
         running and isn't, e.g. because it crashed, this raises: that's how a
         crash during a test gets noticed at teardown.
         """
-        if self.pid is None:
-            return
-        if self._stopped_immediately or (
-            self._start_failed and not portlock.pid_is_running(self.pid)
-        ):
+        # For a crashed server too, so that pg_ctl's failure reports it.
+        if self.crashed() or self.is_running():
+            self.pg_ctl("stop", "--mode", mode)
+        else:
             self.pid = None
             self._update_running_servers()
-            return
-        self.pg_ctl("stop", "--mode", mode)
 
     def crashed(self) -> bool:
-        """Whether a postmaster that should be running is gone, without
-        pgpyt having stopped it. One whose start failed isn't expected to
-        keep running, so its exit doesn't count."""
+        """Whether the postmaster exited although it should be running. One
+        whose start failed isn't expected to keep running, and one stopped
+        by stop_running_servers_immediately() didn't exit by itself, so
+        those don't count."""
         return (
             self.pid is not None
+            and not self.is_running()
             and not self._start_failed
-            and not portlock.pid_is_running(self.pid)
+            and not self._stopped_immediately
         )
 
     def log_content(self) -> str:
