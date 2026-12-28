@@ -9,5 +9,19 @@ jobs:
     runs-on: windows-2022
     steps:
       - uses: actions/checkout@v4
-      - name: Benchmark
+      - name: Defender status before
+        shell: pwsh
+        run: |
+          $status = Get-MpComputerStatus
+          Write-Host "RealTimeProtectionEnabled: $($status.RealTimeProtectionEnabled)"
+      - name: Benchmark with Defender on
+        run: python src/tools/ci/bench_sockdir.py
+      # The same as the main CI workflow's "Disable Windows Defender" step.
+      - name: Disable Windows Defender
+        shell: pwsh
+        run: |
+          Set-MpPreference -DisableRealtimeMonitoring $true -SubmitSamplesConsent NeverSend -MAPSReporting Disable
+          $status = Get-MpComputerStatus
+          Write-Host "RealTimeProtectionEnabled: $($status.RealTimeProtectionEnabled)"
+      - name: Benchmark with Defender off
         run: python src/tools/ci/bench_sockdir.py
