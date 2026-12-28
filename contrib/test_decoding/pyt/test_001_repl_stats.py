@@ -6,9 +6,11 @@ Tests that replication-slot statistics in pg_stat_replication_slots stay sane
 across dropping slots, removing a slot's on-disk directory, lowering
 max_replication_slots, and server restarts, and that a slot's stats entry is
 dropped before the stats file is written at shutdown even while another session
-holds a cached reference to it.
+holds a cached reference to it. Also checks that a session holding a stale
+reference to an entry that was reinitialized and dropped again frees it on exit.
 """
 
+import re
 import shutil
 
 from pgpyt.bins import pg_controldata
@@ -99,10 +101,43 @@ def test_repl_stats(create_pg):
     # entry before writing the stats file.
     node.stop()
 
+    assert_clean_shutdown(node)
+    bg.close()
+
+    # A session holding a stale reference to a slot stats entry that was
+    # reinitialized for another slot and then dropped again must free it on
+    # exit.
+    node.start()
+
+    slot = "regression_slot6"
+    node.sql(f"SELECT pg_create_logical_replication_slot('{slot}', 'test_decoding')")
+
+    bg = node.connect()
+    bg.sql(f"SELECT pg_logical_slot_peek_binary_changes('{slot}', NULL, NULL)")
+
+    # Entry dropped, still kept by bg's reference.
+    node.sql(f"SELECT pg_drop_replication_slot('{slot}')")
+
+    # Entry reinitialized for the new slot, then dropped again. bg still holds
+    # its reference.
+    node.sql_batch(
+        "SELECT pg_create_logical_replication_slot('regression_slot7', "
+        "'test_decoding')",
+        "SELECT pg_drop_replication_slot('regression_slot7')",
+    )
+
+    # bg is the last referrer, and frees the entry on exit.
+    bg.close()
+
+    node.stop()
+    assert_clean_shutdown(node)
+
+
+def assert_clean_shutdown(node):
     out = pg_controldata.capture(node.datadir)
-    assert "Database cluster state:" in out and "shut down" in out, "node shut down ok"
+    assert re.search(r"Database cluster state:\s+shut down\n", out), (
+        "node shut down ok"
+    )
     assert (node.datadir / "pg_stat" / "pgstat.stat").is_file(), (
         "stats file must exist after shutdown"
     )
-
-    bg.close()
