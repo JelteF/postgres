@@ -369,3 +369,14 @@ def test_wal_optimize(create_pg, wal_level):
     check_orphan_relfilenodes(
         node, node.datadir, f"wal_level = {wal_level}, no orphan relfilenode remains"
     )
+
+    # Move the table back, this time with a populated visibility map.
+    node.sql("CREATE EXTENSION pg_visibility")
+    node.sql("VACUUM (FREEZE) moved")
+    node.sql("ALTER TABLE moved SET TABLESPACE pg_default")
+    crash_and_restart()
+    assert node.sql(
+        "SELECT all_visible, all_frozen FROM pg_visibility_map('moved', 0)"
+    ) == (True, True), (
+        f"wal_level = {wal_level}, moved visibility map survives recovery"
+    )
