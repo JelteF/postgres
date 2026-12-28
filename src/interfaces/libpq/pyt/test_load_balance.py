@@ -16,6 +16,14 @@ from pgpyt.libpq import LibpqError
 import pgpyt
 
 
+def _create_node(create_pg_module, **kwargs):
+    # The tests find out which node a connection went to from its log.
+    node = create_pg_module(start=False, **kwargs)
+    node.append_conf(log_connections="receipt")
+    node.start()
+    return node
+
+
 @pytest.fixture(scope="module")
 def load_balance_nodes_hostlist(create_pg_module):
     """
@@ -24,7 +32,7 @@ def load_balance_nodes_hostlist(create_pg_module):
     Each node has its own Unix socket directory for isolation.
     Returns a tuple of (nodes, connect).
     """
-    nodes = [create_pg_module() for _ in range(3)]
+    nodes = [_create_node(create_pg_module) for _ in range(3)]
 
     hostlist = ",".join(node.host for node in nodes)
     portlist = ",".join(str(node.port) for node in nodes)
@@ -87,11 +95,11 @@ def load_balance_nodes_dns(create_pg_module):
     if count != 3:
         pytest.skip("hosts file not prepared for DNS load balance test")
 
-    first_node = create_pg_module(hostaddr="127.0.0.1")
+    first_node = _create_node(create_pg_module, hostaddr="127.0.0.1")
     nodes = [
         first_node,
-        create_pg_module(hostaddr="127.0.0.2", port=first_node.port),
-        create_pg_module(hostaddr="127.0.0.3", port=first_node.port),
+        _create_node(create_pg_module, hostaddr="127.0.0.2", port=first_node.port),
+        _create_node(create_pg_module, hostaddr="127.0.0.3", port=first_node.port),
     ]
 
     # Allow trust authentication for TCP connections from loopback
