@@ -109,7 +109,7 @@ def test_generated(create_pg):
     )
     subscriber.wait_for_subscription_sync(publisher, "regress_sub1_gen_to_nogen")
     subscriber.wait_for_subscription_sync(
-        publisher, "regress_sub2_gen_to_nogen", "test_pgc_true"
+        publisher, "regress_sub2_gen_to_nogen", dbname="test_pgc_true"
     )
 
     # 'none' doesn't copy the generated column; 'stored' does.
