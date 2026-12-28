@@ -85,6 +85,7 @@ def test_checkpoint_at_promote(create_pg):
     # SIGKILL a backend to force a crash-restart; the server must come back.
     killme = standby.connect()
     pid = killme.sql("SELECT pg_backend_pid()")
+    crash_logstart = standby.current_log_position()
     standby.pg_ctl("kill", "KILL", str(pid))
     with pytest.raises(LibpqError, match=DIED):
         killme.sql("SELECT 1")
@@ -96,5 +97,11 @@ def test_checkpoint_at_promote(create_pg):
     # hitting the same dead connection and never see the server come back.
     standby.close_default_conn()
 
+    # The killed backend's connection can fail before the postmaster notices
+    # the crash, so a successful connection alone doesn't prove the server
+    # went through a restart.
+    standby.wait_for_log(
+        "all server processes terminated; reinitializing", crash_logstart
+    )
     wait_for_reconnect(standby)
     assert standby.sql("select 1") == 1, "psql select 1"
