@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import contextlib
 import itertools
-import logging
 import os
 import pathlib
 import shutil
@@ -80,10 +79,6 @@ def pytest_configure(config: pytest.Config) -> None:
     for line in _DEFAULT_WARNING_FILTERS:
         if _filter_target(line) not in configured:
             config.addinivalue_line("filterwarnings", line)
-
-    # The server messages pgpyt.libpq logs are INFO records, which the root
-    # logger's default WARNING level would drop before pytest captures them.
-    logging.getLogger("pgpyt.libpq").setLevel(logging.INFO)
 
 
 def _filter_target(line: str) -> tuple[str, str]:
