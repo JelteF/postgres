@@ -29,13 +29,13 @@ def test_checkpoint_physical_slot(create_pg):
     )
     node.sql("CHECKPOINT")  # flush state and set a baseline
 
-    node.advance_wal(20)
+    node.advance_wal(1)
     node.sql(
         "SELECT pg_replication_slot_advance('slot_physical', pg_current_wal_lsn())"
     )
     node.sql("CHECKPOINT")  # set a new restart LSN
 
-    node.advance_wal(20)
+    node.advance_wal(1)
     node.sql(RESTART_LSN)
 
     # Run a checkpoint in the background and pause it right before old WAL
