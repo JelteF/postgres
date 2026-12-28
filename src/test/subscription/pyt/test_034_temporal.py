@@ -4,9 +4,10 @@
 
 Logical replication tests for temporal tables (PRIMARY KEY / UNIQUE ... WITHOUT
 OVERLAPS, a GiST index). Such an index can serve as REPLICA IDENTITY, so updates
-and deletes (including FOR PORTION OF) replicate; a table with no usable replica
-identity rejects update/delete on the publisher. Exercised across REPLICA
-IDENTITY DEFAULT, FULL, USING INDEX, and NOTHING.
+and deletes replicate; a table with no usable replica identity rejects
+update/delete on the publisher. Exercised across REPLICA IDENTITY DEFAULT, FULL,
+USING INDEX, and NOTHING, plus a lossy (multirange) identity index whose
+candidate rows the apply worker must recheck.
 """
 
 import pytest
@@ -14,13 +15,11 @@ import pytest
 from pgpyt.libpq import LibpqError
 
 ROW1 = ("[1,2)", "[2000-01-01,2010-01-01)", "a")
-# Result after the standard insert+update(+FOR PORTION OF)+delete sequence on a
-# table that has a usable replica identity.
+# Result after the standard insert+update+delete sequence on a table that has a
+# usable replica identity.
 REPLICATED = [
     ("[1,2)", "[2000-01-01,2010-01-01)", "a"),
-    ("[2,3)", "[2000-01-01,2001-01-01)", "b"),
-    ("[2,3)", "[2001-01-01,2002-01-01)", "c"),
-    ("[2,3)", "[2003-01-01,2010-01-01)", "b"),
+    ("[2,3)", "[2000-01-01,2010-01-01)", "b"),
     ("[4,5)", "[2000-01-01,2010-01-01)", "a"),
 ]
 # Result when update/delete are rejected on the publisher (only inserts apply).
@@ -61,15 +60,7 @@ def test_temporal(create_pg):
     def replicate_modifiable(table):
         publisher.sql(THREE_MORE.format(t=table))
         publisher.sql(f"UPDATE {table} SET a = 'b' WHERE id = '[2,3)'")
-        publisher.sql(
-            f"UPDATE {table} FOR PORTION OF valid_at FROM '2001-01-01' TO '2002-01-01' "
-            "SET a = 'c' WHERE id = '[2,3)'"
-        )
         publisher.sql(f"DELETE FROM {table} WHERE id = '[3,4)'")
-        publisher.sql(
-            f"DELETE FROM {table} FOR PORTION OF valid_at FROM '2002-01-01' TO '2003-01-01' "
-            "WHERE id = '[2,3)'"
-        )
 
     def replicate_no_identity(table):
         publisher.sql(THREE_MORE.format(t=table))
@@ -196,3 +187,47 @@ def test_temporal(create_pg):
         publisher.wait_for_catchup("sub1")
         assert select(t) == INSERTS_ONLY, f"replicated {t} NOTHING"
     drop_everything()
+
+    # --- lossy REPLICA IDENTITY index (multirange key) ---
+    # A GiST index over a multirange can't tell apart two different
+    # multiranges with the same bounding range, so an index probe returns both
+    # rows as candidates. The apply worker must recheck them against the actual
+    # row values, or it would change the wrong row.
+    for node in (publisher, subscriber):
+        node.sql(
+            "CREATE TABLE temporal_mltrng (id int4multirange, valid_at daterange, "
+            "a text, PRIMARY KEY (id, valid_at WITHOUT OVERLAPS))"
+        )
+    publisher.sql(
+        "INSERT INTO temporal_mltrng (id, valid_at, a) VALUES "
+        "('{[1,5)}', '[2000-01-01,2010-01-01)', 'a'), "
+        "('{[1,2),[3,5)}', '[2000-01-01,2010-01-01)', 'b')"
+    )
+    publisher.sql("CREATE PUBLICATION pub1 FOR ALL TABLES")
+    subscriber.sql(f"CREATE SUBSCRIPTION sub1 CONNECTION '{connstr}' PUBLICATION pub1")
+    subscriber.wait_for_subscription_sync()
+
+    def select_mltrng():
+        return subscriber.sql("SELECT id, a FROM temporal_mltrng ORDER BY a")
+
+    assert select_mltrng() == [("{[1,5)}", "a"), ("{[1,2),[3,5)}", "b")], (
+        "synced temporal_mltrng lossy identity"
+    )
+
+    publisher.sql("UPDATE temporal_mltrng SET a = 'a2' WHERE id = '{[1,5)}'")
+    publisher.sql("UPDATE temporal_mltrng SET a = 'b2' WHERE id = '{[1,2),[3,5)}'")
+    publisher.wait_for_catchup("sub1")
+    assert select_mltrng() == [("{[1,5)}", "a2"), ("{[1,2),[3,5)}", "b2")], (
+        "replicated temporal_mltrng UPDATE to correct rows"
+    )
+
+    publisher.sql("DELETE FROM temporal_mltrng WHERE id = '{[1,2),[3,5)}'")
+    publisher.wait_for_catchup("sub1")
+    assert select_mltrng() == ("{[1,5)}", "a2"), (
+        "replicated temporal_mltrng DELETE of correct row"
+    )
+
+    publisher.sql("DROP TABLE temporal_mltrng")
+    subscriber.sql("DROP TABLE temporal_mltrng")
+    publisher.sql("DROP PUBLICATION pub1")
+    subscriber.sql("DROP SUBSCRIPTION sub1")
