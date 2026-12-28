@@ -9,9 +9,9 @@ is checked both for a plain archive-recovery node and for a standby.
 """
 
 import re
-import subprocess
 
 from pgpyt import wait_until
+from pgpyt.bins import pg_ctl
 
 REPLICA_CONFIG = {
     "wal_level": "replica",
@@ -45,8 +45,6 @@ def test_archive_recovery(create_pg):
     primary.stop()
 
     def check_recovery_fails(name, restoring_standby):
-        # The node is expected to abort during recovery, so start it without
-        # waiting for it to become ready, then wait for it to terminate.
         node = create_pg(
             name,
             from_backup=backup,
@@ -54,15 +52,21 @@ def test_archive_recovery(create_pg):
             restoring_standby=restoring_standby,
             start=False,
         )
-        try:
-            node.pg_ctl("start")
-        except subprocess.CalledProcessError:
-            pass  # expected: the server fails to start
+        # The node is expected to abort during recovery, which can happen
+        # before or after pg_ctl sees it accept read-only connections. So it's
+        # started with pg_ctl directly rather than node.pg_ctl(), which would
+        # take a postmaster that exits after a successful start for a crash.
+        pg_ctl("--pgdata", node.datadir, "--log", node.log, "start", check=False)
 
         pidfile = node.datadir / "postmaster.pid"
-        for _ in wait_until(f"{name} did not terminate", timeout=180):
-            if not pidfile.exists():
-                break
+        try:
+            for _ in wait_until(f"{name} did not terminate", timeout=180):
+                if not pidfile.exists():
+                    break
+        finally:
+            # If it doesn't terminate, nothing else would stop it.
+            if pidfile.exists():
+                pg_ctl("--pgdata", node.datadir, "stop", "--mode", "immediate")
 
         assert re.search(
             r'FATAL: .* WAL was generated with "wal_level=minimal", '
