@@ -209,12 +209,7 @@ def test_replslot_limit(create_pg):
         "primary3",
         allows_streaming=True,
         initdb_opts=["--wal-segsize=1"],
-        conf={
-            "min_wal_size": "2MB",
-            "max_wal_size": "2MB",
-            "log_checkpoints": True,
-            "max_slot_wal_keep_size": "1MB",
-        },
+        conf={"log_checkpoints": True, "max_slot_wal_keep_size": "1MB"},
     )
     primary3.sql("SELECT pg_create_physical_replication_slot('rep3')")
     backup3 = primary3.backup("my_backup")
@@ -245,6 +240,10 @@ def test_replslot_limit(create_pg):
     os.kill(receiverpid, signal.SIGSTOP)
     try:
         primary3.advance_wal(2)
+        # This CHECKPOINT is expected to reach slot invalidation, signal the
+        # stopped walsender, and then wait until the walsender releases the
+        # slot.
+        checkpoint = primary3.background_sql_oneshot("CHECKPOINT")
         primary3.wait_for_log(
             f'terminating process {senderpid} to release replication slot "rep3"',
             logstart,
@@ -258,6 +257,7 @@ def test_replslot_limit(create_pg):
             "SELECT wal_status FROM pg_replication_slots WHERE slot_name = 'rep3'",
             expected="lost",
         )
+        checkpoint.result()
         primary3.wait_for_log('invalidating obsolete replication slot "rep3"', logstart)
     finally:
         os.kill(receiverpid, signal.SIGCONT)
