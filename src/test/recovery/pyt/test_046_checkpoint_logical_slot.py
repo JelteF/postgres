@@ -37,9 +37,9 @@ def test_checkpoint_logical_slot(create_pg):
 
     # Keep generating transactions to get RUNNING_XACTS while we work.
     with node.repeat_query("SELECT 1", interval=0.1):
-        node.advance_wal(20)
+        node.advance_wal(1)
         node.sql("CHECKPOINT")
-        node.advance_wal(20)
+        node.advance_wal(1)
 
         # Run a checkpoint in the background and make it wait on the injection
         # point so it stops right before removing old WAL segments.
@@ -85,7 +85,10 @@ def test_checkpoint_logical_slot(create_pg):
 
         # Generate a long WAL record, spanning at least two pages, for the
         # post-recovery check.
-        node.sql("SELECT pg_logical_emit_message(false, '', repeat('123456789', 1000))")
+        node.sql(
+            "SELECT pg_logical_emit_message(false, '', "
+            "repeat('x', current_setting('wal_block_size')::int))"
+        )
 
         # Continue the checkpoint and wait for its completion.
         log_offset = node.current_log_position()
