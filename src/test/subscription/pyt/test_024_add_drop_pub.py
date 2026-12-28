@@ -7,6 +7,10 @@ subscription at a not-yet-existing publication only logs a warning and resumes
 replication once the publication is created.
 """
 
+import pytest
+
+from pgpyt.libpq import PostgresWarning
+
 
 def test_add_drop_pub(create_pg):
     publisher = create_pg("publisher", allows_streaming="logical")
@@ -61,7 +65,10 @@ def test_add_drop_pub(create_pg):
         "SELECT pid FROM pg_stat_replication "
         "WHERE application_name = 'tap_sub' AND state = 'streaming'"
     )
-    subscriber.sql("ALTER SUBSCRIPTION tap_sub SET PUBLICATION tap_pub_3")
+    with pytest.warns(
+        PostgresWarning, match='publication "tap_pub_3" does not exist on the publisher'
+    ):
+        subscriber.sql("ALTER SUBSCRIPTION tap_sub SET PUBLICATION tap_pub_3")
     publisher.poll_query_until(
         f"SELECT pid != {oldpid} FROM pg_stat_replication "
         "WHERE application_name = 'tap_sub' AND state = 'streaming'"
