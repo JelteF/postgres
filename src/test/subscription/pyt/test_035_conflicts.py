@@ -910,7 +910,7 @@ def test_conflicts(create_pg):
         subscriber.sql(
             "SELECT subconflictlogrelid FROM pg_subscription WHERE subname = 'sub_2pc'"
         )
-        == "0"
+        == 0
     ), "conflict_log_destination is changed to 'log' for disabled subscription"
 
     subscriber.sql("DROP SUBSCRIPTION sub_2pc")
