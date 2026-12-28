@@ -20,6 +20,8 @@ connection would enter the cleanup branch on the primary and silently clear
 the flag before the test even runs, making the scenario unreproducible.
 """
 
+import pgpyt
+
 
 def test_standby_login_event_trigger(create_pg):
     primary = create_pg("primary", allows_streaming=True)
@@ -75,18 +77,14 @@ def test_standby_login_event_trigger(create_pg):
     # AccessExclusiveLock.
     standby.sql_oneshot("SELECT 1", dbname="regress_login_evt")
 
-    # Finally exercise the primary-side cleanup that the standby is meant to
-    # defer to.  Opening a fresh session against regress_login_evt on the
-    # primary enters EventTriggerOnLogin()'s cleanup branch with the trigger
-    # list empty; AccessExclusiveLock is allowed outside recovery, so the flag
-    # is cleared in place.  The in-place update emits a XLOG_HEAP_INPLACE record
-    # but does not assign an xid or write a commit record, so the WAL is not
-    # auto-flushed -- force a flush via pg_switch_wal() so the record reaches
-    # the standby.
-    primary.sql_oneshot("SELECT 1", dbname="regress_login_evt")
-    assert primary.sql(flag) is False, (
-        "primary clears dathasloginevt on next login after DROP"
-    )
+    # Cleanup's conditional database lock can fail, so retry fresh logins
+    # (poll_query_until would reuse a single session).  The in-place update
+    # emits a XLOG_HEAP_INPLACE record but does not assign an xid or write a
+    # commit record, so the WAL is not auto-flushed -- force a flush via
+    # pg_switch_wal() so the record reaches the standby.
+    for _ in pgpyt.wait_until("primary did not clear dathasloginevt after DROP"):
+        if primary.sql_oneshot(flag, dbname="regress_login_evt") is False:
+            break
 
     primary.sql("SELECT pg_switch_wal()")
     primary.wait_for_catchup(standby)
