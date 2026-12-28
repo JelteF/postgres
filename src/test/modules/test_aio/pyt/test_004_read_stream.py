@@ -101,6 +101,15 @@ def test_repeated_blocks(aio_node):
         "SELECT * FROM read_stream_for_blocks('largeish_temp', ARRAY[0, 2, 2, 4, 4])"
     )
 
+    # With io_uring, block 4 can still be staged when the combined read of
+    # blocks 2 through 4 encounters it again.
+    conn.sql("SET io_combine_limit = 8")
+    conn.sql("SELECT evict_rel('largeish_temp')")
+    conn.sql(
+        "SELECT * FROM read_stream_for_blocks('largeish_temp', "
+        "ARRAY[4, 2, 3, 4], use_batching => true)"
+    )
+
     conn.close()
 
 
