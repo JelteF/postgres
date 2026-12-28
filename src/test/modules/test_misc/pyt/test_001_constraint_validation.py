@@ -11,6 +11,8 @@ notice receiver surfaces them as Python warnings, which we collect and inspect.
 
 import warnings
 
+from pgpyt.libpq import PostgresDebug
+
 
 def test_constraint_validation(create_pg):
     # client_min_messages = DEBUG1 makes the backend emit the debug messages
@@ -18,15 +20,17 @@ def test_constraint_validation(create_pg):
     node = create_pg("primary", conf={"client_min_messages": "DEBUG1"})
 
     def run_sql(*statements):
-        """Run SQL and return the server's debug/notice messages as text, the
+        """Run SQL and return the server's DEBUG messages as text, the
         equivalent of capturing psql's stderr."""
         with warnings.catch_warnings(record=True) as caught:
             warnings.simplefilter("always")
             node.sql_batch(*statements)
-        return "\n".join(str(w.message) for w in caught)
+        return "\n".join(
+            str(w.message) for w in caught if issubclass(w.category, PostgresDebug)
+        )
 
     def is_table_verified(output):
-        return "DEBUG:  verifying table" in output
+        return "verifying table" in output
 
     # --- alter table set not null ---
 
