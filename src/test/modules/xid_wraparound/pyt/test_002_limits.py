@@ -64,7 +64,8 @@ def test_limits(create_pg):
     assert warn_limit, "warn-limit reached"
 
     # We can still INSERT, despite the warnings.
-    node.sql("INSERT INTO wraparoundtest VALUES ('reached warn-limit')")
+    with pytest.warns(PostgresWarning, match="must be vacuumed within"):
+        node.sql("INSERT INTO wraparoundtest VALUES ('reached warn-limit')")
 
     # Keep going to hit the hard "stop" limit.
     with pytest.raises(
@@ -79,23 +80,33 @@ def test_limits(create_pg):
     bg.close()
 
     # VACUUM to freeze the tables and advance datfrozenxid. Autovacuum does this
-    # for the other databases; test manual VACUUM here.
-    node.sql("VACUUM")
+    # for the other databases; test manual VACUUM here. This far past the
+    # failsafe age, it skips index vacuuming and warns about that, and until
+    # all databases are frozen, recomputing the XID limits still warns about
+    # the ones that aren't yet.
+    with pytest.warns(
+        PostgresWarning,
+        match=r"as a failsafe after 0 index scans|must be vacuumed within",
+    ):
+        node.sql("VACUUM")
 
     # Wait until autovacuum has processed the other databases and advanced the
-    # system-wide oldest XID, at which point INSERTs are accepted again.
+    # system-wide oldest XID, at which point INSERTs are accepted again without
+    # a wraparound warning. There is a window where the INSERT succeeds but
+    # still warns, so more than one "after VACUUM" row can appear.
     for _ in wait_until("INSERTs accepted again", timeout=180):
         try:
             node.sql("INSERT INTO wraparoundtest VALUES ('after VACUUM')")
             break
-        except LibpqError:
+        except (LibpqError, PostgresWarning):
             pass
 
-    assert node.sql("SELECT * from wraparoundtest") == [
+    rows = node.sql("SELECT * from wraparoundtest")
+    assert rows[:5] == [
         "start",
         "oldxact",
         "after 1 billion",
         "after 2 billion",
         "reached warn-limit",
-        "after VACUUM",
     ]
+    assert len(rows) > 5 and set(rows[5:]) == {"after VACUUM"}
