@@ -443,6 +443,26 @@ def test_parallel_indices(pg, setup):
     )
 
 
+def test_parallel_index_quoted_name(pg, setup):
+    # Names that require quoting must be handled safely by the catalog query
+    # built for the parallel processing of indexes.
+    pg.sql_batch(
+        'CREATE SCHEMA "s\'4"',
+        'CREATE TABLE "s\'4"."t\'4"(id integer)',
+        'CREATE INDEX "i\'4" ON "s\'4"."t\'4"(id)',
+    )
+    with pg.log_contains(r'statement: REINDEX INDEX "s\'4"\."i\'4";'):
+        reindexdb(
+            "--jobs",
+            "2",
+            "--index",
+            '"s\'4"."i\'4"',
+            "postgres",
+            server=pg,
+            addenv=_PGOPTIONS,
+        )
+
+
 def test_parallel_schemas(pg, setup):
     # Parallel schema reindex does a per-table REINDEX. The command ordering is
     # not stable, so only the s1.t1 statement is checked (as in the Perl test).
@@ -458,6 +478,23 @@ def test_parallel_schemas(pg, setup):
             server=pg,
             addenv=_PGOPTIONS,
         )
+
+
+def test_parallel_indices_concurrently_fails(pg, setup):
+    reindexdb.check_all(
+        "--jobs",
+        "2",
+        "--concurrently",
+        "--index",
+        "s1.i1",
+        "--index",
+        "s2.i2",
+        "postgres",
+        server=pg,
+        addenv=_PGOPTIONS,
+        exit_code=1,
+        stderr=r"cannot use multiple jobs to reindex indexes concurrently",
+    )
 
 
 def test_parallel_empty_schema(pg, setup):
