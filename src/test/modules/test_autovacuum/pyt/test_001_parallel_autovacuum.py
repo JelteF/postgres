@@ -45,6 +45,7 @@ def test_parallel_autovacuum(create_pg):
             "autovacuum_analyze_threshold": 100000,
             "autovacuum_vacuum_insert_threshold": -1,
         },
+        auth_roles=["regress_dbowner"],
     )
     node.sql("CREATE EXTENSION injection_points")
 
