@@ -164,6 +164,78 @@ def test_sequences(create_pg):
     publisher.sql("CREATE SEQUENCE regress_s3")
     subscriber.poll_query_until(SYNCED)
 
+    # A running sequencesync worker must not apply the value it fetched before
+    # a sequence was removed from the subscription and added again: the new
+    # entry has to be synchronized with the publisher's value.
+    publisher.sql_batch(
+        "CREATE SEQUENCE regress_s5",
+        "SELECT setval('regress_s5', 100)",
+    )
+    subscriber.sql("CREATE SEQUENCE regress_s5")
+
+    # Hold the sequence on the subscriber. The sequencesync worker waits for a
+    # RowExclusiveLock on it after it has fetched the value from the publisher.
+    # ALTER SEQUENCE takes ShareRowExclusiveLock, which conflicts with that but
+    # not with the AccessShareLock taken by ALTER SUBSCRIPTION.
+    sub_holder = subscriber.connect()
+    sub_holder.sql_batch("BEGIN", "ALTER SEQUENCE regress_s5 RESTART")
+
+    subscriber.sql("ALTER SUBSCRIPTION regress_seq_sub REFRESH PUBLICATION")
+
+    seqsync_waiting = (
+        "SELECT count(*) = 1 "
+        "FROM pg_locks l JOIN pg_stat_activity a ON a.pid = l.pid "
+        "WHERE NOT l.granted AND l.mode = 'RowExclusiveLock' "
+        "AND l.relation = 'regress_s5'::regclass "
+        "AND a.backend_type = 'logical replication sequencesync worker'"
+    )
+    subscriber.poll_query_until(seqsync_waiting)
+
+    # Remove the sequence from the subscription, advance it on the publisher,
+    # and add it again. The removal stops the sequencesync worker, which has
+    # fetched the old value.
+    publisher.sql("DROP SEQUENCE regress_s5")
+    subscriber.sql("ALTER SUBSCRIPTION regress_seq_sub REFRESH PUBLICATION")
+    assert (
+        subscriber.sql(
+            "SELECT count(*) FROM pg_subscription_rel "
+            "WHERE srrelid = 'regress_s5'::regclass"
+        )
+        == 0
+    ), "sequence is removed from the subscription"
+
+    publisher.sql_batch(
+        "CREATE SEQUENCE regress_s5",
+        "SELECT setval('regress_s5', 500)",
+    )
+    subscriber.sql("ALTER SUBSCRIPTION regress_seq_sub REFRESH PUBLICATION")
+    assert (
+        subscriber.sql(
+            "SELECT srsubstate FROM pg_subscription_rel "
+            "WHERE srrelid = 'regress_s5'::regclass"
+        )
+        == "i"
+    ), "sequence is added again in the INIT state"
+
+    # A new sequencesync worker, started for the sequence that was added again,
+    # is now waiting for the lock. The one that had fetched the old value was
+    # stopped when the sequence was removed.
+    subscriber.poll_query_until(seqsync_waiting)
+
+    sub_holder.sql("COMMIT")
+    sub_holder.close()
+
+    subscriber.poll_query_until(SYNCED)
+    assert subscriber.sql("SELECT last_value, is_called FROM regress_s5") == (
+        500,
+        True,
+    ), "sequence added again gets the current publisher value"
+
+    # Remove the sequence again, so that it does not take part in the tests
+    # below.
+    publisher.sql("DROP SEQUENCE regress_s5")
+    subscriber.sql("DROP SEQUENCE regress_s5")
+
     # Mismatched and missing sequences only warn.
     publisher.sql("CREATE SEQUENCE regress_s4 START 1 INCREMENT 2")
     subscriber.sql("CREATE SEQUENCE regress_s4 START 10 INCREMENT 2")
@@ -206,5 +278,46 @@ def test_sequences(create_pg):
     subscriber.sql("ALTER SUBSCRIPTION regress_seq_sub REFRESH SEQUENCES")
     subscriber.wait_for_log(
         r'WARNING: ( [A-Z0-9]+:)? missing sequence on publisher \("public.regress_s2"\)',
+        offset,
+    )
+
+    # Remove the dropped sequence from the subscription so that the apply
+    # worker does not keep starting the sequencesync worker for it, which would
+    # pollute the logs and delay the next worker launch.
+    subscriber.sql(
+        "ALTER SUBSCRIPTION regress_seq_sub REFRESH PUBLICATION WITH (copy_data = false)"
+    )
+
+    # An error raised while synchronizing a sequence includes the sequence name
+    # in the error context. Disable the subscription and wait for its workers
+    # to stop before changing its connection and owner.
+    subscriber.sql("ALTER SUBSCRIPTION regress_seq_sub DISABLE")
+    subscriber.poll_query_until(
+        "SELECT count(1) = 0 FROM pg_stat_subscription "
+        "WHERE subname = 'regress_seq_sub' AND pid IS NOT NULL"
+    )
+
+    # regress_s4 is owned by a role the new subscription owner cannot SET ROLE
+    # to, so with run_as_owner = false (the default) synchronizing it fails
+    # when switching to its owner.
+    subscriber.sql_batch(
+        f"ALTER SUBSCRIPTION regress_seq_sub CONNECTION '{connstr}'",
+        "ALTER SUBSCRIPTION regress_seq_sub SET (password_required = false)",
+        "CREATE ROLE regress_seq_sub_owner LOGIN",
+        "CREATE ROLE regress_seq_other",
+        "ALTER SEQUENCE regress_s1 OWNER TO regress_seq_sub_owner",
+        "ALTER SEQUENCE regress_s3 OWNER TO regress_seq_sub_owner",
+        f"ALTER SEQUENCE {QUOTE} OWNER TO regress_seq_sub_owner",
+        "ALTER SEQUENCE regress_s4 OWNER TO regress_seq_other",
+        "ALTER SUBSCRIPTION regress_seq_sub OWNER TO regress_seq_sub_owner",
+        "ALTER SUBSCRIPTION regress_seq_sub ENABLE",
+    )
+
+    offset = subscriber.current_log_position()
+    subscriber.sql("ALTER SUBSCRIPTION regress_seq_sub REFRESH SEQUENCES")
+    subscriber.wait_for_log(
+        r'ERROR: ( [A-Z0-9]+:)? role "regress_seq_sub_owner" cannot SET ROLE to '
+        r'"regress_seq_other"\n.*CONTEXT:  synchronizing sequence '
+        r'"public\.regress_s4" for subscription "regress_seq_sub"',
         offset,
     )
