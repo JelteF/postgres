@@ -75,6 +75,7 @@ def test_resetwal(create_pg):
         (["-m", "0,10"], r"must not be 0"),
         (["-m", "10,0"], r"must not be 0"),
         (["-o", "foo"], r"error: invalid argument for option -o"),
+        (["-o", "-1"], r"error: invalid argument for option -o"),
         (["-o", "0"], r"must not be 0"),
         (["-O", "foo"], r"error: invalid argument for option -O"),
         (["-O", "-1"], r"error: invalid argument for option -O"),
@@ -160,3 +161,20 @@ def test_resetwal(create_pg):
     node.start()
     assert node.sql("SELECT 1;") == 1
     node.stop()
+
+    # Checks for 8 bytes OIDs.
+    new_nextoid = "4295067296"  # 2^32 + 100,000
+    pg_resetwal("--next-oid", new_nextoid, datadir)
+    pg_resetwal.check_all(
+        "--dry-run",
+        datadir,
+        exit_code=0,
+        stdout=rf"^Latest checkpoint's NextOID: *{new_nextoid}$",
+    )
+    node.start()
+    assert (
+        node.sql(
+            f"SELECT next_oid >= '{new_nextoid}'::oid8 FROM pg_control_checkpoint()"
+        )
+        is True
+    )
