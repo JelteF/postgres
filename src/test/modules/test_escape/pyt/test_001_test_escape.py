@@ -16,7 +16,9 @@ def test_escape(create_pg):
     node = create_pg("node")
     node.sql('CREATE DATABASE db_sql_ascii ENCODING "sql_ascii" TEMPLATE template0;')
 
-    conninfo = f"host={node.host} port={node.port} dbname=db_sql_ascii"
+    # connstr() quotes the values, which matters for a Windows socket path's
+    # backslashes.
+    conninfo = node.connstr(dbname="db_sql_ascii")
     r = run(
         "test_escape",
         "--conninfo",
