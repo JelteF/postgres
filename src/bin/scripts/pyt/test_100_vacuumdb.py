@@ -357,7 +357,7 @@ def test_exclude_schema_and_table_conflict(pg):
         "postgres",
         server=pg,
         exit_code=1,
-        stderr=r"cannot vacuum specific table\(s\) and exclude schema\(s\) at the same time",
+        stderr=r"options -t/--table and -N/--exclude-schema cannot be used together",
     )
 
 
@@ -370,7 +370,7 @@ def test_schema_and_table_conflict(pg):
         "postgres",
         server=pg,
         exit_code=1,
-        stderr=r"cannot vacuum all tables in schema\(s\) and specific table\(s\) at the same time",
+        stderr=r"options -t/--table and -n/--schema cannot be used together",
     )
 
 
@@ -383,7 +383,7 @@ def test_schema_and_exclude_schema_conflict(pg):
         "postgres",
         server=pg,
         exit_code=1,
-        stderr=r"cannot vacuum all tables in schema\(s\) and exclude schema\(s\) at the same time",
+        stderr=r"options -n/--schema and -N/--exclude-schema cannot be used together",
     )
 
 
@@ -422,6 +422,16 @@ def test_all_and_dbname_argument_conflict(pg):
         server=pg,
         exit_code=1,
         stderr=r"cannot vacuum all databases and a specific one at the same time",
+    )
+
+
+def test_option_missing_argument_after_non_option(pg):
+    vacuumdb.check_all(
+        "postgres",
+        "--jobs",
+        server=pg,
+        exit_code=1,
+        stderr=r"requires an argument",
     )
 
 
