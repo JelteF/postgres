@@ -120,6 +120,11 @@ env:
   # commit-message directive parsed in the `setup` job below.
   CI_OS_ONLY_JOBS: "linux macos windows mingw compilerwarnings sanitycheck"
 
+  # BENCHMARK BRANCH: how many times each test is run in each form, and the
+  # interpreter to run the benchmark script with.
+  BENCH_REPS: 5
+  BENCH_PYTHON: python3
+
   ###
   # A few variables to make expressions later on shorter
   ###
@@ -428,7 +433,7 @@ jobs:
           meson test ${{env.MTEST_ARGS}} --suite setup --logbase setup || exit 1
           echo ::endgroup::
 
-          meson test ${{env.MTEST_ARGS}} --no-suite setup ${{env.MTEST_TARGET}}
+          ${{env.BENCH_PYTHON}} src/tools/ci/bench_tap_vs_pytest.py --build build --reps ${{env.BENCH_REPS}}
 
       - &linux_collect_cores_step
         name: Core backtraces
@@ -472,7 +477,7 @@ jobs:
     container:
       image: ${{ format(needs.setup.outputs.container_image, 'linux-autoconf') }}
       options: *linux_container_options
-    timeout-minutes: 60
+    timeout-minutes: 120
 
     env: &linux_env
       # Add both debian and ubuntu, as symbols from the host can be visible during profiling
@@ -541,7 +546,9 @@ jobs:
       - *ccache_decide_save_step
       - *ccache_save_step
 
+      # BENCHMARK BRANCH: autoconf can't run the meson based benchmark.
       - name: Test world
+        if: false
         shell: *su_postgres_shell
         run: |
           ulimit -c unlimited
@@ -571,7 +578,7 @@ jobs:
     container:
       image: ${{ format(needs.setup.outputs.container_image, 'linux-meson-32') }}
       options: *linux_container_options
-    timeout-minutes: 60
+    timeout-minutes: 120
     env: *linux_env
 
     steps:
@@ -663,7 +670,9 @@ jobs:
       # Test running against existing PG instance.
       #
       # linux-meson-32 chosen because it's currently comparatively fast
+      # BENCHMARK BRANCH: not needed for the benchmark.
       - name: Test running
+        if: false
         shell: *su_postgres_shell
         run: |
           ulimit -c unlimited
@@ -710,7 +719,7 @@ jobs:
     container:
       image: ${{ format(needs.setup.outputs.container_image, 'linux-meson-64') }}
       options: *linux_container_options
-    timeout-minutes: 60
+    timeout-minutes: 120
     env: *linux_env
 
     steps:
@@ -763,7 +772,7 @@ jobs:
       needs.setup.outputs.macos == 'true' &&
       needs.sanity-check.result != 'failure'
     runs-on: ${{ needs.setup.outputs.runs_on_macos }}
-    timeout-minutes: 60
+    timeout-minutes: 120
     env:
       MACPORTS_CACHE: ${{ github.workspace }}/macports-cache
 
@@ -914,7 +923,7 @@ jobs:
       needs.setup.outputs.windows == 'true' &&
       needs.sanity-check.result != 'failure'
     runs-on: ${{ needs.setup.outputs.runs_on_windows }}
-    timeout-minutes: 60
+    timeout-minutes: 120
 
     # As described at the top of the task, split the tests across two runners
     # for performance. The gains from additional concurrency diminish
@@ -923,8 +932,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        num_slices: [2]
-        slice: [1, 2]
+        # BENCHMARK BRANCH: one slice, so the benchmark runs once, on one
+        # machine.
+        num_slices: [1]
+        slice: [1]
 
     env:
       # Avoid port conflicts between concurrent tap tests
@@ -1115,6 +1126,8 @@ jobs:
           MTEST_TARGET: --slice ${{ matrix.slice}}/${{ matrix.num_slices}} ${{env.MTEST_TARGET}}
           ADDITIONAL_SETUP: |
             call "%VCVARSALL%" x64
+          # BENCHMARK BRANCH: the interpreter is called python there.
+          BENCH_PYTHON: python
         run: *meson_test_world_cmd
 
       - *upload_logs_step
@@ -1129,7 +1142,7 @@ jobs:
       needs.setup.outputs.mingw == 'true' &&
       needs.sanity-check.result != 'failure'
     runs-on: ${{ needs.setup.outputs.runs_on_windows }}
-    timeout-minutes: 60
+    timeout-minutes: 120
     env:
       # Avoid port conflicts between concurrent tap tests
       PG_TEST_USE_UNIX_SOCKETS: 1
@@ -1248,7 +1261,7 @@ jobs:
       needs.setup.outputs.compilerwarnings == 'true' &&
       needs.sanity-check.result != 'failure'
     runs-on: ${{ needs.setup.outputs.runs_on_linux }}
-    timeout-minutes: 60
+    timeout-minutes: 120
     container:
       image: ${{ format(needs.setup.outputs.container_image, 'compiler-warnings') }}
     env:
