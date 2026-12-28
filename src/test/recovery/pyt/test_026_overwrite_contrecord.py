@@ -35,10 +35,15 @@ $$;
 
 
 def test_overwrite_contrecord(create_pg):
+    # Keep WAL behavior stable: no checkpoints or autovacuum adding WAL noise.
     node = create_pg(
         "primary",
         allows_streaming=True,
-        conf={"autovacuum": False, "wal_keep_size": "1GB"},
+        conf={
+            "autovacuum": False,
+            "checkpoint_timeout": "30min",
+            "wal_keep_size": "1GB",
+        },
     )
     node.sql("create table filler (a int, b text)")
     node.sql(FILL_WAL)
