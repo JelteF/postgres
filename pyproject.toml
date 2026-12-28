@@ -45,8 +45,12 @@ filterwarnings = [
     # We don't want to fail the tests on new versions because of these.
     "ignore::DeprecationWarning",
     "ignore::PendingDeprecationWarning",
-    # Server NOTICEs are too common (e.g. DROP ... IF EXISTS) to fail on.
+    # Server messages below WARNING are too common (e.g. DROP ... IF EXISTS,
+    # VACUUM VERBOSE) to fail on.
     "ignore::pgpyt.libpq.PostgresNotice",
+    "ignore::pgpyt.libpq.PostgresInfo",
+    "ignore::pgpyt.libpq.PostgresLog",
+    "ignore::pgpyt.libpq.PostgresDebug",
     # ENFORCE_REGRESSION_TEST_NAME_RESTRICTIONS enforces naming restrictions to
     # protect installcheck runs from pg_regress. Our Python based tests create
     # their own servers and data directories, so they don't have these naming

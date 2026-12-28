@@ -136,16 +136,30 @@ class PostgresMessage(PostgresDiagnostics, UserWarning):
 
     Messages the server sends outside of an error result (what psql prints to
     stderr) are reported as Python warnings, so tests can assert on them with
-    ``pytest.warns(..., match=...)``. WARNING and NOTICE map to the subclasses
-    below; any other level (INFO, LOG, DEBUG, ...) gets this base category.
-    Like ``LibpqError`` it carries the full diagnostic fields (see
-    ``PostgresDiagnostics``).
+    ``pytest.warns(..., match=...)``. The subclass says the severity.
+
+    Like for ``LibpqError``, the text is only the primary message, so
+    ``match=`` works the same for both. The other diagnostic fields are
+    attributes (see ``PostgresDiagnostics``), and are added as notes once
+    the message escapes the test.
     """
+
+
+class PostgresWarning(PostgresMessage):
+    """A WARNING message reported by the server over libpq."""
 
 
 class PostgresNotice(PostgresMessage):
     """A NOTICE message reported by the server over libpq."""
 
 
-class PostgresWarning(PostgresMessage):
-    """A WARNING message reported by the server over libpq."""
+class PostgresInfo(PostgresMessage):
+    """An INFO message reported by the server over libpq."""
+
+
+class PostgresLog(PostgresMessage):
+    """A LOG message reported by the server over libpq."""
+
+
+class PostgresDebug(PostgresMessage):
+    """A DEBUG message (of any DEBUG level) reported by the server over libpq."""

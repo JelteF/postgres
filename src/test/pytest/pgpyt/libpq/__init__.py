@@ -28,6 +28,9 @@ from ._core import (
 )
 from .errors import (
     LibpqError,
+    PostgresDebug,
+    PostgresInfo,
+    PostgresLog,
     PostgresMessage,
     PostgresNotice,
     PostgresWarning,
@@ -45,6 +48,9 @@ __all__ = [
     "PGcancelConn",
     "PGconn",
     "PGresult",
+    "PostgresDebug",
+    "PostgresInfo",
+    "PostgresLog",
     "PostgresMessage",
     "PostgresNotice",
     "PostgresWarning",

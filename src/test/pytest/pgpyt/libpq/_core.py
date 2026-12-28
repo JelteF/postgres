@@ -37,7 +37,10 @@ from ._bindings import (
 from ._conversions import _build_params, _convert_pg_value, simplify_query_results
 from .errors import (
     LibpqError,
+    PostgresDebug,
     PostgresDiagnostics,
+    PostgresInfo,
+    PostgresLog,
     PostgresMessage,
     PostgresNotice,
     PostgresWarning,
@@ -335,7 +338,10 @@ class PGconn(contextlib.AbstractContextManager):
             try:
                 warnings.warn(message)
             except PostgresMessage:
-                add_notes(error, [f"server sent before the error: {message}"])
+                add_notes(
+                    error,
+                    [f"server sent before the error: {message.severity}:  {message}"],
+                )
 
     def _receive_notice(
         self, _arg: int | None, res: ctypes._Pointer[_PGresult]
@@ -344,17 +350,19 @@ class PGconn(contextlib.AbstractContextManager):
             res, int(DiagField.SEVERITY_NONLOCALIZED)
         )
         message = self._lib.PQresultErrorMessage(res)
-        # WARNING and NOTICE get their own categories; anything else (INFO, LOG,
-        # DEBUG, ...) falls back to the PostgresMessage base.
         category = {
             b"WARNING": PostgresWarning,
             b"NOTICE": PostgresNotice,
+            b"INFO": PostgresInfo,
+            b"LOG": PostgresLog,
+            b"DEBUG": PostgresDebug,
         }.get(severity, PostgresMessage)
         # Passing a constructed warning instance (rather than string +
         # category) makes warnings.warn use its type as the category, and lets
         # us attach the same diagnostic fields a LibpqError carries.
         fields = _extract_diag_fields(self._lib, res)
-        self._messages.append(category(message.decode().rstrip("\n"), **fields))
+        text = fields["primary"] or message.decode().rstrip("\n")
+        self._messages.append(category(text, **fields))
 
     def __exit__(self, *exc: object) -> None:
         # When another exception is already propagating, that is the real

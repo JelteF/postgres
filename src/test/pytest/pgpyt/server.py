@@ -1419,7 +1419,7 @@ class PostgresServer:
         record arrives, so it is driven from a background ``pg_recvlogical
         --create-slot`` while the primary is asked to log a standby snapshot.
         """
-        recv = subprocess.Popen(
+        with subprocess.Popen(
             [
                 str(bins.pg_recvlogical.path),
                 "--dbname",
@@ -1432,11 +1432,22 @@ class PostgresServer:
             ],
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
-        )
-
-        # Arrange for the xl_running_xacts record pg_recvlogical waits for.
-        primary.log_standby_snapshot(self, slot_name)
-        recv.wait()
+            text=True,
+        ) as recv:
+            # Leaving the with block waits for the process, which would hang
+            # if it's still waiting for the snapshot.
+            try:
+                # Arrange for the xl_running_xacts record pg_recvlogical waits
+                # for.
+                primary.log_standby_snapshot(self, slot_name)
+                stdout, stderr = recv.communicate(timeout=pg_test_timeout_default())
+            except BaseException:
+                recv.kill()
+                raise
+        if recv.returncode != 0:
+            raise subprocess.CalledProcessError(
+                recv.returncode, recv.args, stdout, stderr
+            )
         assert (
             self.sql(
                 "SELECT slot_type FROM pg_catalog.pg_replication_slots "
