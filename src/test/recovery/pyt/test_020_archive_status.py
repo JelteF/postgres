@@ -167,13 +167,19 @@ def test_archive_status(create_pg):
         "check shutdown callback of shell archive module"
     )
 
-    # Backup mode can be entered and left without crashes; a too-long label
-    # fails gracefully.
+    # Backup mode can be entered and left without crashes; a too-long label,
+    # or one containing a newline or carriage return, fails gracefully.
     with pytest.raises(LibpqError, match="backup label too long"):
         primary.sql_batch(
             "SELECT pg_backup_start('onebackup')",
             "SELECT pg_backup_stop()",
             "SELECT pg_backup_start(repeat('x', 1026))",
         )
+    for label in ("one\nbackup", "one\rbackup"):
+        with pytest.raises(
+            LibpqError,
+            match="backup label contains a newline or carriage return character",
+        ):
+            primary.sql("SELECT pg_backup_start($1)", label)
     primary.sql_batch("SELECT pg_backup_start('onebackup')", "SELECT pg_backup_stop()")
     primary.sql("SELECT pg_backup_start('twobackup')")
