@@ -2,7 +2,7 @@
 
 """Port of src/bin/pg_upgrade/t/001_basic.pl."""
 
-from pypg.bins import pg_upgrade
+from pgpyt.bins import pg_upgrade
 
 
 def test_standard_options():

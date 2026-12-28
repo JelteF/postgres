@@ -7,7 +7,7 @@ Testing of commit timestamp preservation across restarts.
 
 import pytest
 
-from libpq import LibpqError
+from pgpyt.libpq import LibpqError
 
 
 def test_commit_ts_restart(create_pg):

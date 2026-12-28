@@ -8,8 +8,8 @@ server restart, and a pgbench stress of CIC/REINDEX CONCURRENTLY against
 concurrent 2PC INSERTs. Indexes are validated with amcheck after each phase.
 """
 
-from pypg._env import pg_test_timeout_default as _timeout_default
-from pypg.bins import pgbench
+from pgpyt._env import pg_test_timeout_default as _timeout_default
+from pgpyt.bins import pgbench
 
 PGBENCH_SCRIPTS = {
     "003_pgbench_concurrent_2pc": """

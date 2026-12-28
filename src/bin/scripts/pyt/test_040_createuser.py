@@ -15,7 +15,7 @@ themselves and drop it again, rather than depending on another test's leftovers.
 
 import contextlib
 
-from pypg.bins import createuser
+from pgpyt.bins import createuser
 
 
 @contextlib.contextmanager

@@ -11,8 +11,8 @@ across a standby restart, prepared transactions containing DDL, and the
 StartupSUBTRANS path.
 """
 
-from pypg._env import pg_test_timeout_default
-from pypg.bins import pgbench
+from pgpyt._env import pg_test_timeout_default
+from pgpyt.bins import pgbench
 
 # Final expected contents of t_009_tbl, in id order. The "issued to <node>"
 # message records which node was primary when the row's transaction ran.

@@ -10,10 +10,10 @@ FATAL about not finding the redo location referenced by the checkpoint record.
 import pathlib
 import subprocess
 
-import pypg
+import pgpyt
 
 
-@pypg.require_injection_points()
+@pgpyt.require_injection_points()
 def test_redo_segment_missing(create_pg):
     node = create_pg("testnode", conf={"log_checkpoints": True})
     node.sql("CREATE EXTENSION injection_points")

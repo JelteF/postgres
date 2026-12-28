@@ -4,7 +4,7 @@
 
 import re
 
-from pypg.bins import pg_config
+from pgpyt.bins import pg_config
 
 
 def test_standard_options():

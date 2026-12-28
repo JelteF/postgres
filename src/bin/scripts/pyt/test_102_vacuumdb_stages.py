@@ -8,7 +8,7 @@ The SQL-in-log checks mirror Perl's issues_sql_like to verify the per-stage
 SET/ANALYZE ordering.
 """
 
-from pypg.bins import vacuumdb
+from pgpyt.bins import vacuumdb
 
 
 def test_analyze_in_stages_single_database(pg):

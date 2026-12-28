@@ -11,7 +11,7 @@ another publication includes it.
 
 import contextlib
 
-from libpq import LibpqError
+from pgpyt.libpq import LibpqError
 
 
 def test_except(create_pg):

@@ -7,7 +7,7 @@ Cross-check the consistency of GUC parameters with postgresql.conf.sample.
 
 import re
 
-from pypg.bins import pg_config
+from pgpyt.bins import pg_config
 
 
 def test_check_guc(pg):

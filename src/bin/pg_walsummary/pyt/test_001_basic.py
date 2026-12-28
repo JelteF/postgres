@@ -2,7 +2,7 @@
 
 """Port of src/bin/pg_walsummary/t/001_basic.pl."""
 
-from pypg.bins import pg_walsummary
+from pgpyt.bins import pg_walsummary
 
 
 def test_standard_options():

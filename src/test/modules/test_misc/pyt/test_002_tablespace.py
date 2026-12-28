@@ -8,7 +8,7 @@ regression suite because the paths can't be replicated on the same host.
 
 import pytest
 
-from libpq import LibpqError
+from pgpyt.libpq import LibpqError
 
 
 def test_tablespace(create_pg):

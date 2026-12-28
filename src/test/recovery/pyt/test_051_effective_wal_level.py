@@ -15,7 +15,7 @@ import subprocess
 
 import pytest
 
-from libpq import LibpqError
+from pgpyt.libpq import LibpqError
 
 
 def _injection_points_available(node):

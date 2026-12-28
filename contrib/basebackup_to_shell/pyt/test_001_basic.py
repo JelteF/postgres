@@ -13,8 +13,8 @@ import sys
 
 import pytest
 
-from pypg.bins import pg_basebackup, pg_verifybackup
-from pypg.util import run, shell_path
+from pgpyt.bins import pg_basebackup, pg_verifybackup
+from pgpyt.util import run, shell_path
 
 # pg_basebackup options kept small to keep the test fast. -Xfetch because
 # -Xstream is unsupported with a backup target; run as backupuser.

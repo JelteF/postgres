@@ -12,8 +12,8 @@ import re
 
 import pytest
 
-from libpq import LibpqError
-import pypg
+from pgpyt.libpq import LibpqError
+import pgpyt
 
 
 @pytest.fixture(scope="module")
@@ -67,7 +67,7 @@ def load_balance_nodes_dns(create_pg_module):
     file configuration and also uses TCP with trust auth, which is potentially
     unsafe on multiuser systems.
     """
-    pypg.skip_unless_test_extras("load_balance")
+    pgpyt.skip_unless_test_extras("load_balance")
 
     if platform.system() not in ("Linux", "Windows"):
         pytest.skip("DNS load balance test only supported on Linux and Windows")

@@ -11,7 +11,7 @@ holds a cached reference to it.
 
 import shutil
 
-from pypg.bins import pg_controldata
+from pgpyt.bins import pg_controldata
 
 
 def _slot_stats(node):

@@ -12,8 +12,8 @@ import warnings
 
 import pytest
 
-from libpq import LibpqError, PostgresWarning
-from pypg import require_test_extras, wait_until
+from pgpyt.libpq import LibpqError, PostgresWarning
+from pgpyt import require_test_extras, wait_until
 
 pytestmark = require_test_extras("xid_wraparound")
 

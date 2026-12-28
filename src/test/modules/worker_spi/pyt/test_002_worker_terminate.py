@@ -9,11 +9,11 @@ BGWORKER_INTERRUPTIBLE worker is terminated by such commands.
 
 import pytest
 
-import pypg
-from libpq import LibpqError
+import pgpyt
+from pgpyt.libpq import LibpqError
 
 
-@pypg.require_injection_points()
+@pgpyt.require_injection_points()
 def test_worker_terminate(create_pg):
     # A large naptime gives slow machines room to process the interrupt
     # requests sent by the database commands below.

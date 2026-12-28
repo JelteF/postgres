@@ -9,7 +9,7 @@ in-memory FSM is discarded), an INSERT into the truncated relation must
 succeed.
 """
 
-from pypg._env import pg_test_timeout_default
+from pgpyt._env import pg_test_timeout_default
 
 
 def test_fsm_truncation(create_pg):

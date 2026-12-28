@@ -14,7 +14,7 @@ import pathlib
 import re
 import struct
 
-from pypg.bins import pg_controldata
+from pgpyt.bins import pg_controldata
 
 
 def find_largest_lsn(blocksize, filename):

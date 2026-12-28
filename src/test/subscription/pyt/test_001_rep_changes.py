@@ -16,7 +16,7 @@ the WARNING from CREATE PUBLICATION under wal_level=minimal.
 import re
 from decimal import Decimal
 
-from libpq import PostgresWarning
+from pgpyt.libpq import PostgresWarning
 
 import pytest
 

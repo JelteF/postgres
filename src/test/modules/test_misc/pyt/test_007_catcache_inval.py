@@ -9,11 +9,11 @@ while a catalog cache entry (a catcache list) is still being built.
 import random
 import string
 
-import pypg
+import pgpyt
 
 POINT = "catcache-list-miss-systable-scan-started"
 
-pytestmark = pypg.require_injection_points()
+pytestmark = pgpyt.require_injection_points()
 
 
 def test_catcache_inval(create_pg):

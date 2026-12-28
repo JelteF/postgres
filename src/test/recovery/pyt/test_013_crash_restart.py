@@ -15,8 +15,8 @@ failure signals that the crash-restart has begun.
 
 import pytest
 
-from libpq import LibpqError
-from pypg import wait_until
+from pgpyt.libpq import LibpqError
+from pgpyt import wait_until
 
 # A query on a backend killed by SIGQUIT, and a session whose peer backend was
 # killed by a crash, both fail with one of these libpq/server messages.

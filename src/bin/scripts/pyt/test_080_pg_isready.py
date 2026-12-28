@@ -7,8 +7,8 @@ split by reachability: against a running server it must succeed, and against a
 server that was never started it must fail.
 """
 
-from pypg.bins import pg_isready
-from pypg._env import pg_test_timeout_default
+from pgpyt.bins import pg_isready
+from pgpyt._env import pg_test_timeout_default
 
 
 def test_help_version_options():

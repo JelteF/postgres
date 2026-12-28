@@ -14,8 +14,8 @@ import subprocess
 
 import pytest
 
-from pypg.bins import vacuumdb, reindexdb, clusterdb
-from pypg.paths import BINDIR
+from pgpyt.bins import vacuumdb, reindexdb, clusterdb
+from pgpyt.paths import BINDIR
 
 # These byte sequences aren't valid UTF-8. Mirror the Perl test's environment:
 # LATIN1 accepts any byte and maps each one to a UTF-8 character, so the client

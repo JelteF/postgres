@@ -13,7 +13,7 @@ import warnings
 
 import pytest
 
-from libpq import LibpqError
+from pgpyt.libpq import LibpqError
 
 
 def test_invalid_database(create_pg):

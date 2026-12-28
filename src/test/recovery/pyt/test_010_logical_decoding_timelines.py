@@ -13,7 +13,7 @@ uses the first approach. It also exercises DROP DATABASE on a standby that has
 a logical slot in the dropped database.
 """
 
-from libpq import LibpqError
+from pgpyt.libpq import LibpqError
 import pytest
 
 # The decoded output expected from the before_basebackup slot after promotion:

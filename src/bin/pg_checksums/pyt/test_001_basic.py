@@ -2,7 +2,7 @@
 
 """Port of src/bin/pg_checksums/t/001_basic.pl."""
 
-from pypg.bins import pg_checksums
+from pgpyt.bins import pg_checksums
 
 
 def test_standard_options():

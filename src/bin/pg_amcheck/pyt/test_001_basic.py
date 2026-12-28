@@ -2,7 +2,7 @@
 
 """Port of src/bin/pg_amcheck/t/001_basic.pl."""
 
-from pypg.bins import pg_amcheck
+from pgpyt.bins import pg_amcheck
 
 
 def test_standard_options():

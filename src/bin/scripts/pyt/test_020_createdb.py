@@ -13,7 +13,7 @@ import os
 
 import pytest
 
-from pypg.bins import createdb
+from pgpyt.bins import createdb
 
 
 def test_standard_options():

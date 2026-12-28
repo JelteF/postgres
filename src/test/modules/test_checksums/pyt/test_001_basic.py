@@ -7,8 +7,8 @@ Enable and disable data checksums in an online cluster.
 
 import pytest
 
-from libpq import LibpqError
-from pypg.bins import pg_checksums
+from pgpyt.libpq import LibpqError
+from pgpyt.bins import pg_checksums
 
 _STATE = "SELECT setting FROM pg_catalog.pg_settings WHERE name = 'data_checksums'"
 _LAUNCHER_GONE = (

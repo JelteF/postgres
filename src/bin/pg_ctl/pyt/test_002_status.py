@@ -2,7 +2,7 @@
 
 """Port of src/bin/pg_ctl/t/002_status.pl."""
 
-from pypg.bins import pg_ctl
+from pgpyt.bins import pg_ctl
 
 
 def test_status_nonexistent_directory(tmp_path):

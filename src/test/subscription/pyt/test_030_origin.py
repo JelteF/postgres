@@ -11,7 +11,7 @@ remotely-originated data (including via partitions). Uses a table whose name
 contains a quote to exercise identifier quoting.
 """
 
-from libpq import PostgresWarning
+from pgpyt.libpq import PostgresWarning
 
 import pytest
 

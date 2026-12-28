@@ -10,7 +10,7 @@ unless the build supports ICU.
 
 import pytest
 
-from pypg import check_pg_config
+from pgpyt import check_pg_config
 
 
 def test_collation(create_pg):

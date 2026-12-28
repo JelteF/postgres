@@ -2,7 +2,7 @@
 
 """Port of contrib/vacuumlo/t/001_basic.pl."""
 
-from pypg.bins import vacuumlo
+from pgpyt.bins import vacuumlo
 
 
 def test_standard_options():

@@ -8,9 +8,9 @@ is paused at an injection point and the server is crashed before it finishes.
 After restart the other two multixacts must still be readable.
 """
 
-import pypg
+import pgpyt
 
-pytestmark = pypg.require_injection_points()
+pytestmark = pgpyt.require_injection_points()
 
 
 def test_multixact(create_pg):

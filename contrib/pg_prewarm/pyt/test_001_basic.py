@@ -6,8 +6,8 @@ import re
 
 import pytest
 
-from libpq import LibpqError
-from pypg.bins import pg_controldata
+from pgpyt.libpq import LibpqError
+from pgpyt.bins import pg_controldata
 
 
 def test_pg_prewarm(create_pg):

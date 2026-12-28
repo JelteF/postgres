@@ -10,7 +10,7 @@ to report the uniqueness / item-order-invariant violation.
 
 import pytest
 
-from libpq import LibpqError
+from pgpyt.libpq import LibpqError
 
 SETUP = [
     "CREATE EXTENSION amcheck",

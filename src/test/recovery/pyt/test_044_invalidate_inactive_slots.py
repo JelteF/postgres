@@ -10,11 +10,11 @@ invalidation_reason = 'idle_timeout', and refuse to be acquired again.
 
 import pytest
 
-import pypg
-from libpq import LibpqError
+import pgpyt
+from pgpyt.libpq import LibpqError
 
 
-@pypg.require_injection_points()
+@pgpyt.require_injection_points()
 def test_invalidate_inactive_slots(create_pg):
     node = create_pg(
         "node",

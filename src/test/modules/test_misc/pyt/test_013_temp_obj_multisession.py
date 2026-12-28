@@ -13,7 +13,7 @@ import re
 
 import pytest
 
-from libpq import LibpqError
+from pgpyt.libpq import LibpqError
 
 OTHER_TEMP = "cannot access temporary tables of other sessions"
 

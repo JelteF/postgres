@@ -2,7 +2,7 @@
 
 """Port of src/bin/pg_controldata/t/001_pg_controldata.pl."""
 
-from pypg.bins import pg_controldata
+from pgpyt.bins import pg_controldata
 
 
 def test_standard_options():

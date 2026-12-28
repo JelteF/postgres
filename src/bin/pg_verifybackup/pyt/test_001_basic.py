@@ -2,7 +2,7 @@
 
 """Port of src/bin/pg_verifybackup/t/001_basic.pl."""
 
-from pypg.bins import pg_verifybackup
+from pgpyt.bins import pg_verifybackup
 
 
 def test_standard_options():

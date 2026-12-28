@@ -8,8 +8,8 @@ bt_index_parent_check() on an index built (with CIC) while a row was being
 removed by a concurrent transaction.
 """
 
-from pypg._env import pg_test_timeout_default
-from pypg.bins import pgbench
+from pgpyt._env import pg_test_timeout_default
+from pgpyt.bins import pgbench
 
 # pgbench scripts run with equal weight. The CIC script takes an advisory lock
 # so only one CREATE INDEX CONCURRENTLY runs at a time (concurrent CICs on the

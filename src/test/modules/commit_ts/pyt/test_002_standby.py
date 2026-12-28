@@ -9,7 +9,7 @@ propagates to the standby.
 
 import pytest
 
-from libpq import LibpqError
+from pgpyt.libpq import LibpqError
 
 
 def test_standby(create_pg):

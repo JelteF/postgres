@@ -9,7 +9,7 @@ CREATE/ALTER SUBSCRIPTION, and ALTER PUBLICATION ... RENAME during replication.
 
 import pytest
 
-from libpq import PostgresWarning
+from pgpyt.libpq import PostgresWarning
 
 
 def test_ddl(create_pg):

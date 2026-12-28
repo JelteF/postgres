@@ -8,7 +8,7 @@ repeatedly, then the standby is promoted.
 
 import pytest
 
-from libpq import LibpqError
+from pgpyt.libpq import LibpqError
 
 TS_QUERY = (
     "SELECT ts.* FROM pg_class, pg_xact_commit_timestamp(xmin) AS ts "

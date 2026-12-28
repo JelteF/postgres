@@ -8,7 +8,7 @@ database, and that an invalid database (datconnlimit = -2) can still be
 dropped. The SQL-in-log checks mirror Perl's issues_sql_like.
 """
 
-from pypg.bins import dropdb
+from pgpyt.bins import dropdb
 
 
 def test_help_version_options():

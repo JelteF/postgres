@@ -14,7 +14,7 @@ import pathlib
 
 import pytest
 
-from libpq import LibpqError
+from pgpyt.libpq import LibpqError
 
 
 def check_orphan_relfilenodes(conn, datadir, test_name):

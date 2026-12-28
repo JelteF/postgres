@@ -4,7 +4,7 @@
 
 import contextlib
 
-from libpq import LibpqError
+from pgpyt.libpq import LibpqError
 
 
 def test_worker_spi(create_pg):

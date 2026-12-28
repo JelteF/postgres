@@ -15,7 +15,7 @@ import subprocess
 
 import pytest
 
-from pypg.util import run
+from pgpyt.util import run
 
 TESTS_DIR = pathlib.Path(__file__).resolve().parent.parent / "tests"
 

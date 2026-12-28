@@ -9,7 +9,7 @@ import subprocess
 
 import pytest
 
-from pypg.util import run
+from pgpyt.util import run
 
 
 def test_int128():

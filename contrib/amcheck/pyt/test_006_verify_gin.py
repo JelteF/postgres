@@ -13,7 +13,7 @@ import struct
 
 import pytest
 
-from libpq import LibpqError
+from pgpyt.libpq import LibpqError
 
 # Large tuples make the entry-tree split quickly, but stay below the toast
 # threshold.

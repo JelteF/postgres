@@ -6,8 +6,8 @@ import os
 import platform
 import re
 
-from pypg.bins import pg_resetwal
-from pypg.util import check_mode_recursive
+from pgpyt.bins import pg_resetwal
+from pgpyt.util import check_mode_recursive
 
 
 def _slru_files(datadir, subdir):

@@ -7,9 +7,9 @@ and idle-session). It uses injection points to await the timeout deterministical
 rather than relying on sleeps, which proved unstable on the buildfarm.
 """
 
-import pypg
+import pgpyt
 
-pytestmark = pypg.require_injection_points()
+pytestmark = pgpyt.require_injection_points()
 
 
 def _check_timeout(node, point, setup, log_message):

@@ -11,7 +11,7 @@ is checked both for a plain archive-recovery node and for a standby.
 import re
 import subprocess
 
-from pypg import wait_until
+from pgpyt import wait_until
 
 REPLICA_CONFIG = {
     "wal_level": "replica",

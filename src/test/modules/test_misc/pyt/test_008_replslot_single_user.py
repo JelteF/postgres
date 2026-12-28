@@ -9,7 +9,7 @@ import platform
 
 import pytest
 
-from pypg.bins import postgres
+from pgpyt.bins import postgres
 
 # Single-user mode fails on Windows with privileged accounts.
 pytestmark = pytest.mark.skipif(

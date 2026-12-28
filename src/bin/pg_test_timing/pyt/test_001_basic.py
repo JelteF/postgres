@@ -2,7 +2,7 @@
 
 """Port of src/bin/pg_test_timing/t/001_basic.pl."""
 
-from pypg.bins import pg_test_timing
+from pgpyt.bins import pg_test_timing
 
 
 def test_standard_options():

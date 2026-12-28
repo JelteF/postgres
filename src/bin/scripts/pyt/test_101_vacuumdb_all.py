@@ -8,7 +8,7 @@ but cannot be targeted directly. The SQL-in-log check mirrors Perl's
 issues_sql_like.
 """
 
-from pypg.bins import vacuumdb
+from pgpyt.bins import vacuumdb
 
 
 def test_vacuum_all_databases(pg):

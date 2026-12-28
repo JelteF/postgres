@@ -9,7 +9,7 @@ would use thousands of iterations.
 
 from pathlib import Path
 
-from pypg.util import run
+from pgpyt.util import run
 
 TINY_JSON = Path(__file__).resolve().parent.parent / "tiny.json"
 

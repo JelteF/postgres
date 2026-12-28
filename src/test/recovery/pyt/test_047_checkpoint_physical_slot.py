@@ -9,7 +9,7 @@ disk after an immediate restart.
 
 import pathlib
 
-import pypg
+import pgpyt
 
 POINT = "checkpoint-before-old-wal-removal"
 RESTART_LSN = (
@@ -17,7 +17,7 @@ RESTART_LSN = (
 )
 
 
-@pypg.require_injection_points()
+@pgpyt.require_injection_points()
 def test_checkpoint_physical_slot(create_pg):
     node = create_pg("mike", conf={"wal_level": "replica"})
     node.sql("CREATE EXTENSION injection_points")

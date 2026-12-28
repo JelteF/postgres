@@ -8,7 +8,7 @@ the wraparound point, then consuming enough multixacts to wrap around.
 
 import re
 
-from pypg.bins import pg_resetwal
+from pgpyt.bins import pg_resetwal
 
 
 def test_multixact_wraparound(create_pg):

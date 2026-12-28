@@ -11,7 +11,7 @@ import sys
 
 import pytest
 
-from libpq import LibpqError
+from pgpyt.libpq import LibpqError
 
 
 def _create_extension(ext_dir, name, directory=None):

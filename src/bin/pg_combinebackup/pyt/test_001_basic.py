@@ -2,7 +2,7 @@
 
 """Port of src/bin/pg_combinebackup/t/001_basic.pl."""
 
-from pypg.bins import pg_combinebackup
+from pgpyt.bins import pg_combinebackup
 
 
 def test_standard_options():

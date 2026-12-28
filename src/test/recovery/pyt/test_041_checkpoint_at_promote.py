@@ -11,9 +11,9 @@ subsequent crash-restart.
 
 import pytest
 
-import pypg
-from libpq import LibpqError
-from pypg import wait_until
+import pgpyt
+from pgpyt.libpq import LibpqError
+from pgpyt import wait_until
 
 POINT = "create-restart-point"
 
@@ -34,7 +34,7 @@ def wait_for_reconnect(node):
             pass
 
 
-@pypg.require_injection_points()
+@pgpyt.require_injection_points()
 def test_checkpoint_at_promote(create_pg):
     # log_checkpoints so restart-point activity can be observed in the logs.
     primary = create_pg(

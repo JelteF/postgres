@@ -10,10 +10,10 @@ immediately after synchronization in the presence of a concurrent checkpoint.
 
 import threading
 
-import pypg
+import pgpyt
 
 
-@pypg.require_injection_points()
+@pgpyt.require_injection_points()
 def test_checkpoint_logical_slot(create_pg):
     node = create_pg("mike", allows_streaming=True, conf={"wal_level": "logical"})
     node.sql("CREATE EXTENSION injection_points")

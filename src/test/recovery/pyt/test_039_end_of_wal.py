@@ -11,7 +11,7 @@ import pathlib
 import re
 import struct
 
-from pypg.bins import pg_config
+from pgpyt.bins import pg_config
 
 
 def _scan_server_header(header_path, pattern):

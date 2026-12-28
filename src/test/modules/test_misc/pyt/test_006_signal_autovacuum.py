@@ -10,12 +10,12 @@ so it can be targeted deterministically.
 
 import pytest
 
-import pypg
-from libpq import LibpqError
+import pgpyt
+from pgpyt.libpq import LibpqError
 
 POINT = "autovacuum-worker-start"
 
-pytestmark = pypg.require_injection_points()
+pytestmark = pgpyt.require_injection_points()
 
 
 def test_signal_autovacuum(create_pg):

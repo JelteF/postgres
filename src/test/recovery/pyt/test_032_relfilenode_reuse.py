@@ -12,7 +12,7 @@ must stay consistent.
 
 import re
 
-from pypg.bins import pg_controldata
+from pgpyt.bins import pg_controldata
 
 EVICT = (
     "SELECT SUM(pg_prewarm(oid)) warmed_buffers FROM pg_class "

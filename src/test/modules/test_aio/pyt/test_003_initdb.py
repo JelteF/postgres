@@ -10,7 +10,7 @@ import re
 
 import pytest
 
-from pypg.bins import postgres
+from pgpyt.bins import postgres
 
 IO_METHODS = ["worker", "io_uring", "sync"]
 

@@ -5,7 +5,7 @@
 Consume a lot of XIDs, wrapping around a few times.
 """
 
-from pypg import require_test_extras
+from pgpyt import require_test_extras
 
 pytestmark = require_test_extras("xid_wraparound")
 

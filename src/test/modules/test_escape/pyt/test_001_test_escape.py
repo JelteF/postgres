@@ -9,7 +9,7 @@ own TAP stream. We surface any failing assertion it reports.
 
 import subprocess
 
-from pypg.util import run
+from pgpyt.util import run
 
 
 def test_escape(create_pg):

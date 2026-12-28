@@ -10,7 +10,7 @@ log line) must equal the latest checkpoint location in the control file.
 
 import re
 
-from pypg.bins import pg_controldata
+from pgpyt.bins import pg_controldata
 
 STREAMING_RE = (
     r"Streaming transactions committing after ([A-F0-9]+/[A-F0-9]+), "

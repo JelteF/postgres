@@ -14,7 +14,7 @@ import pathlib
 
 import pytest
 
-from libpq import LibpqError
+from pgpyt.libpq import LibpqError
 
 # A copy command that always fails (the source path does not exist), used to
 # make the archiver fail while archiving is enabled.

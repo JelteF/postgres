@@ -7,8 +7,8 @@ wraparound-related, but it depends on the consume_xids() helper from the
 xid_wraparound module.
 """
 
-from pypg import require_test_extras, wait_until
-from pypg.bins import vacuumdb
+from pgpyt import require_test_extras, wait_until
+from pgpyt.bins import vacuumdb
 
 pytestmark = require_test_extras("xid_wraparound")
 

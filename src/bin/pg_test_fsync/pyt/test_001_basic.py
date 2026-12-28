@@ -2,7 +2,7 @@
 
 """Port of src/bin/pg_test_fsync/t/001_basic.pl."""
 
-from pypg.bins import pg_test_fsync
+from pgpyt.bins import pg_test_fsync
 
 
 def test_standard_options():

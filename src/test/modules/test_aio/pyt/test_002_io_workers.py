@@ -8,7 +8,7 @@ handling of their termination.
 
 import pytest
 
-from libpq import LibpqError
+from pgpyt.libpq import LibpqError
 
 # The Perl test shuffles 1..32 and samples a few; a fixed sample is enough and
 # keeps the run deterministic. Always include the min and max.

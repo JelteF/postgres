@@ -8,7 +8,7 @@ connection-string invocation. The SQL-in-log checks mirror Perl's
 issues_sql_like.
 """
 
-from pypg.bins import clusterdb
+from pgpyt.bins import clusterdb
 
 
 def test_help_version_options():

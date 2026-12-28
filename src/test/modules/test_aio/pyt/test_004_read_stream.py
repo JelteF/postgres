@@ -11,9 +11,9 @@ import re
 
 import pytest
 
-from libpq import LibpqError
-from pypg import skip_unless_injection_points
-from pypg.bins import postgres
+from pgpyt.libpq import LibpqError
+from pgpyt import skip_unless_injection_points
+from pgpyt.bins import postgres
 
 IO_METHODS = ["worker", "io_uring", "sync"]
 

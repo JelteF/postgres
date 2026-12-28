@@ -12,9 +12,9 @@ only removed by a clean restart.
 
 import pytest
 
-from libpq import LibpqError
-from pypg._env import pg_test_timeout_default
-from pypg import wait_until
+from pgpyt.libpq import LibpqError
+from pgpyt._env import pg_test_timeout_default
+from pgpyt import wait_until
 
 # A session whose backend (or whose peer backend) was killed by a crash fails
 # with one of these libpq/server messages.

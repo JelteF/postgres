@@ -9,7 +9,7 @@ old transaction commits, autovacuum freezes the tables via the failsafe path.
 
 import re
 
-from pypg import require_test_extras
+from pgpyt import require_test_extras
 
 pytestmark = require_test_extras("xid_wraparound")
 

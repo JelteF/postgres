@@ -12,7 +12,7 @@ from pathlib import Path
 
 import pytest
 
-from pypg.util import run
+from pgpyt.util import run
 
 DATA = Path(__file__).resolve().parent.parent
 TINY_JSON = DATA / "tiny.json"

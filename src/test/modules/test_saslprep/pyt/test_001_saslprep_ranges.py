@@ -6,7 +6,7 @@ Tests all valid UTF-8 codepoint ranges under SASLprep. This is expensive, so it
 is gated behind PG_TEST_EXTRA=saslprep.
 """
 
-from pypg import require_test_extras
+from pgpyt import require_test_extras
 
 pytestmark = require_test_extras("saslprep")
 

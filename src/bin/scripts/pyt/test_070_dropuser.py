@@ -7,7 +7,7 @@ role, and that it fails with a clear error on a nonexistent role. The
 SQL-in-log check mirrors Perl's issues_sql_like.
 """
 
-from pypg.bins import dropuser
+from pgpyt.bins import dropuser
 
 
 def test_help_version_options():

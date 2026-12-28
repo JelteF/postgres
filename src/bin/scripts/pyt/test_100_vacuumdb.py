@@ -13,7 +13,7 @@ issues_sql_like/issues_sql_unlike.
 
 import pytest
 
-from pypg.bins import vacuumdb
+from pgpyt.bins import vacuumdb
 
 
 # ---------------------------------------------------------------------------

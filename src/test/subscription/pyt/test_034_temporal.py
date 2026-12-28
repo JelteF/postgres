@@ -11,7 +11,7 @@ IDENTITY DEFAULT, FULL, USING INDEX, and NOTHING.
 
 import pytest
 
-from libpq import LibpqError
+from pgpyt.libpq import LibpqError
 
 ROW1 = ("[1,2)", "[2000-01-01,2010-01-01)", "a")
 # Result after the standard insert+update(+FOR PORTION OF)+delete sequence on a

@@ -14,7 +14,7 @@ stops/resumes with max_retention_duration.
 
 import re
 
-from libpq import LibpqError, PostgresMessage, PostgresNotice, PostgresWarning
+from pgpyt.libpq import LibpqError, PostgresMessage, PostgresNotice, PostgresWarning
 
 import pytest
 

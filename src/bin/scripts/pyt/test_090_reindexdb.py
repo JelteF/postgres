@@ -15,7 +15,7 @@ The SQL-in-log checks mirror Perl's issues_sql_like.
 
 import pytest
 
-from pypg.bins import reindexdb
+from pgpyt.bins import reindexdb
 
 # Perl sets $ENV{PGOPTIONS} = '--client-min-messages=WARNING' globally so the
 # REINDEX VERBOSE notices and CREATE INDEX chatter don't pollute the captured

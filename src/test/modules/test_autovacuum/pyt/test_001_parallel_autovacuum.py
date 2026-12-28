@@ -7,12 +7,12 @@ reloptions is vacuumed in parallel, and that the leader propagates cost-based
 delay parameters to the parallel workers.
 """
 
-import pypg
+import pgpyt
 
 POINT = "autovacuum-start-parallel-vacuum"
 
 
-@pypg.require_injection_points()
+@pgpyt.require_injection_points()
 def test_parallel_autovacuum(create_pg):
     # One autovacuum worker, autovacuum logging only on the test table, so the
     # log checks below match only the expected activity.

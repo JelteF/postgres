@@ -12,12 +12,12 @@ that log_lock_waits = off does not affect the statistics counters.
 
 import re
 
-import pypg
+import pgpyt
 
 DEADLOCK_TIMEOUT_MS = 10
 POINT = "deadlock-timeout-fired"
 
-pytestmark = pypg.require_injection_points()
+pytestmark = pgpyt.require_injection_points()
 
 
 def test_lock_stats(create_pg):
