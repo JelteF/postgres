@@ -6,7 +6,6 @@ import contextlib
 import itertools
 import os
 import pathlib
-import secrets
 import shutil
 import subprocess
 import sys
@@ -270,29 +269,19 @@ def sockdir() -> Iterator[pathlib.Path]:
     108 bytes, but the pytest temp root is usually /tmp while on macOS the root
     is much longer.
     """
-    if sys.platform != "win32":
-        with tempfile.TemporaryDirectory(prefix="pytest_postgres_sock") as d:
-            yield pathlib.Path(d)
-        return
-
-    # On Windows, mkdtemp() gives the directory an ACL that only grants its
-    # owner access, and for an administrator the owner is the Administrators
-    # group. pg_ctl runs the postmaster with that group disabled, so it then
-    # can't create its socket lock file. A plain mkdir() inherits the ACL of
-    # the user's temp directory instead.
-    while True:
-        d = pathlib.Path(tempfile.gettempdir()) / (
-            "pytest_postgres_sock" + secrets.token_hex(8)
-        )
-        try:
-            d.mkdir()
-            break
-        except FileExistsError:
-            continue
-    try:
-        yield d
-    finally:
-        shutil.rmtree(d, ignore_errors=True)
+    with tempfile.TemporaryDirectory(prefix="pytest_postgres_sock") as d:
+        if sys.platform == "win32":
+            # mkdtemp() only grants the directory's owner access, which for an
+            # administrator is the Administrators group. pg_ctl runs the
+            # postmaster with that group disabled, so grant the user itself
+            # access too.
+            user = f"{os.environ['USERDOMAIN']}\\{os.environ['USERNAME']}"
+            subprocess.run(
+                ["icacls", d, "/grant", f"{user}:(OI)(CI)F", "/q"],
+                check=True,
+                stdout=subprocess.DEVNULL,
+            )
+        yield pathlib.Path(d)
 
 
 @pytest.fixture(scope="module")
