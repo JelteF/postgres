@@ -28,11 +28,11 @@ def test_worker_terminate(create_pg):
     )
     node.sql("CREATE EXTENSION worker_spi")
 
-    def launch(database, testcase, interruptible):
+    def launch(database, testcase, interruptible, restart_time=-1):
         # Launch a worker_spi dynamic worker; wait until it is napping.
         pid = node.sql(
             f"SELECT worker_spi_launch({testcase}, '{database}'::regdatabase, 0, "
-            f"'{{}}', {interruptible})"
+            f"'{{}}', {interruptible}, {restart_time})"
         )
         node.poll_query_until(
             f"SELECT wait_event FROM pg_stat_activity WHERE pid = {pid}",
@@ -102,3 +102,14 @@ def test_worker_terminate(create_pg):
 
     pid = launch("renameddb", 4, "true")
     run_interruptible("DROP DATABASE renameddb", pid)
+
+    # A worker with a restart time of 0 is restarted without delay after
+    # being terminated.
+    pid = launch("postgres", 5, "true", restart_time=0)
+    run_interruptible("CREATE DATABASE testdb2 WITH TEMPLATE postgres", pid)
+    node.poll_query_until(
+        "SELECT count(*) FROM pg_stat_activity"
+        " WHERE backend_type = 'worker_spi dynamic'"
+        " AND wait_event = 'WorkerSpiMain'",
+        expected=1,
+    )
