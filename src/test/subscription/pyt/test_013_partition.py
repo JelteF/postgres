@@ -708,3 +708,9 @@ def test_partition(create_pg):
     assert subscriber2.sql("SELECT a, b, c FROM tab5_1 ORDER BY 1") == (4, None, 1), (
         "updates of tab5 replicated correctly"
     )
+
+    # Validate we didn't neglect to cleanup any resources on either subscriber.
+    for node in (subscriber1, subscriber2):
+        assert "resource was not closed" not in node.log_since(0), (
+            f"check for resource leaks on {node.name}"
+        )
