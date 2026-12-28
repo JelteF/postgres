@@ -6,9 +6,17 @@ Tests that a subscriber applying changes for a REPLICA IDENTITY FULL table
 picks a usable index to find the tuple to update/delete instead of a
 sequential scan: multi-column indexes, indexes on partitioned tables,
 expression+column indexes, unique indexes, and hash indexes are used, while
-expression-only and partial indexes are not. idx_scan counters in
-pg_stat_all_indexes confirm which path was taken.
+expression-only, partial and invalid indexes are not. idx_scan counters in
+pg_stat_all_indexes confirm which path was taken. Also checks that a change
+whose apply straddles a DROP INDEX CONCURRENTLY of the replica identity index
+is still applied through that index.
 """
+
+import re
+
+import pgpyt
+import pytest
+from pgpyt.libpq import LibpqError
 
 
 def test_subscribe_use_index(create_pg):
@@ -301,6 +309,45 @@ def test_subscribe_use_index(create_pg):
     subscriber.sql("DROP TABLE test_replica_id_full")
 
     # =====================================================================
+    # Subscription does not use an invalid index. A failed CREATE INDEX
+    # CONCURRENTLY leaves behind a live but invalid index, which is not
+    # required to contain every row.
+    publisher.sql("CREATE TABLE test_invalid (x int, y int)")
+    publisher.sql("ALTER TABLE test_invalid REPLICA IDENTITY FULL")
+    subscriber.sql("CREATE TABLE test_invalid (x int, y int)")
+    publisher.sql("INSERT INTO test_invalid SELECT i, i FROM generate_series(1,10) i")
+    publisher.sql("CREATE PUBLICATION tap_pub_invalid FOR TABLE test_invalid")
+    subscriber.sql(
+        f"CREATE SUBSCRIPTION tap_sub_invalid CONNECTION '{connstr}' "
+        "PUBLICATION tap_pub_invalid"
+    )
+    subscriber.wait_for_subscription_sync(publisher, "tap_sub")
+
+    # The build fails on the y = 5 row.
+    with pytest.raises(LibpqError, match="division by zero"):
+        subscriber.sql(
+            "CREATE INDEX CONCURRENTLY test_invalid_idx ON test_invalid (x, (1/(y-5)))"
+        )
+    assert (
+        subscriber.sql(
+            "SELECT indisvalid FROM pg_index "
+            "WHERE indexrelid = 'test_invalid_idx'::regclass"
+        )
+        is False
+    ), "and leaves an invalid index behind"
+
+    publisher.sql("UPDATE test_invalid SET y = 99 WHERE x = 7")
+    publisher.wait_for_catchup("tap_sub")
+    assert subscriber.sql("SELECT y FROM test_invalid WHERE x = 7") == 99, (
+        "ensure subscriber has the correct data at the end of the test"
+    )
+
+    publisher.sql("DROP PUBLICATION tap_pub_invalid")
+    publisher.sql("DROP TABLE test_invalid")
+    subscriber.sql("DROP SUBSCRIPTION tap_sub_invalid")
+    subscriber.sql("DROP TABLE test_invalid")
+
+    # =====================================================================
     # Subscription can use a hash index.
     publisher.sql("CREATE TABLE test_replica_id_full (x int, y text)")
     publisher.sql("ALTER TABLE test_replica_id_full REPLICA IDENTITY FULL")
@@ -343,3 +390,96 @@ def test_subscribe_use_index(create_pg):
     publisher.sql("DROP TABLE test_replica_id_full")
     subscriber.sql("DROP SUBSCRIPTION tap_sub_rep_full")
     subscriber.sql("DROP TABLE test_replica_id_full")
+
+
+# DROP INDEX CONCURRENTLY clears indisvalid and indisreplident and commits that
+# before waiting for the lock the apply worker holds, so the worker can be left
+# holding an index the catalogs no longer call the replica identity. The drop
+# gets no further while apply holds the table, so the index is still complete
+# and still maintained, and the change must be applied through it rather than
+# dropped as a missing-tuple conflict.
+#
+# REINDEX CONCURRENTLY reaches the same state by swapping a new index in, but
+# the apply path is the same one, so it is not tested separately.
+@pgpyt.require_injection_points()
+def test_index_demoted_from_replica_identity(create_pg):
+    publisher = create_pg("publisher_dropri", allows_streaming="logical")
+    subscriber = create_pg("subscriber_dropri")
+    connstr = f"{publisher.connstr()} application_name=dropri"
+
+    subscriber.sql("CREATE EXTENSION injection_points")
+
+    publisher.sql_batch(
+        "CREATE TABLE test_dropri (x int NOT NULL, y int)",
+        "CREATE UNIQUE INDEX test_dropri_ri ON test_dropri (x)",
+        "ALTER TABLE test_dropri REPLICA IDENTITY USING INDEX test_dropri_ri",
+        "INSERT INTO test_dropri SELECT i, i FROM generate_series(1,20) i",
+        "CREATE PUBLICATION tap_pub_dropri FOR TABLE test_dropri",
+    )
+    subscriber.sql_batch(
+        "CREATE TABLE test_dropri (x int NOT NULL, y int)",
+        "CREATE UNIQUE INDEX test_dropri_ri ON test_dropri (x)",
+        "ALTER TABLE test_dropri REPLICA IDENTITY USING INDEX test_dropri_ri",
+    )
+    subscriber.sql(
+        f"CREATE SUBSCRIPTION tap_sub_dropri CONNECTION '{connstr}' "
+        "PUBLICATION tap_pub_dropri"
+    )
+    subscriber.wait_for_subscription_sync(publisher, "dropri")
+
+    # Let the worker take the index and stop before opening the relation's
+    # indexes. The point is attached server-wide: the apply worker is not a
+    # session this test can attach anything in.
+    subscriber.sql(
+        "SELECT injection_points_attach('apply-update-before-open-indices', 'wait')"
+    )
+    publisher.sql("UPDATE test_dropri SET y = 99 WHERE x = 7")
+    subscriber.wait_for_event(
+        "logical replication apply worker", "apply-update-before-open-indices"
+    )
+
+    # This commits the loss of the replica identity, leaving relreplident set
+    # to 'i' with no index claiming to be that identity, then parks waiting
+    # for the apply worker's lock on the table.
+    log_offset = subscriber.current_log_position()
+    drop = subscriber.connect().background_sql("DROP INDEX CONCURRENTLY test_dropri_ri")
+    subscriber.poll_query_until(
+        "SELECT count(*) = 0 FROM pg_index "
+        "WHERE indrelid = 'test_dropri'::regclass AND indisreplident"
+    )
+
+    # Detach before waking, so the worker cannot park on the point again.
+    subscriber.sql_batch(
+        "SELECT injection_points_detach('apply-update-before-open-indices')",
+        "SELECT injection_points_wakeup('apply-update-before-open-indices')",
+    )
+
+    # The straddling change goes through, found by the demoted index.
+    publisher.wait_for_catchup("dropri")
+    assert subscriber.sql("SELECT y FROM test_dropri WHERE x = 7") == 99, (
+        "change straddling the drop is applied"
+    )
+    drop.result()
+
+    # From the next change on, the relation map entry is rebuilt, finds no
+    # replica identity, and apply stops with the usual error.
+    publisher.sql("UPDATE test_dropri SET y = 123 WHERE x = 8")
+    subscriber.poll_query_until(
+        "SELECT apply_error_count > 0 FROM pg_stat_subscription_stats "
+        "WHERE subname = 'tap_sub_dropri'"
+    )
+    assert re.search(
+        r'logical replication target relation "public\.test_dropri" has neither '
+        r"REPLICA IDENTITY index nor PRIMARY KEY",
+        subscriber.log_since(log_offset),
+    ), "and say why"
+
+    # Give the relation a replica identity again and they resume.
+    subscriber.sql_batch(
+        "CREATE UNIQUE INDEX test_dropri_ri2 ON test_dropri (x)",
+        "ALTER TABLE test_dropri REPLICA IDENTITY USING INDEX test_dropri_ri2",
+    )
+    publisher.wait_for_catchup("dropri")
+    assert subscriber.sql("SELECT y FROM test_dropri WHERE x = 8") == 123, (
+        "replication resumes"
+    )
