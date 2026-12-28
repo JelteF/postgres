@@ -41,6 +41,19 @@ def test_effective_wal_level(create_pg):
             "SELECT current_setting('effective_wal_level') = 'replica'"
         )
 
+    def connect_with_pid(node):
+        conn = node.connect()
+        return conn, conn.sql("SELECT pg_backend_pid()")
+
+    def close_and_wait(node, conn, pid):
+        # A session's local injection points are only detached once its
+        # backend finishes exit processing, which happens asynchronously after
+        # the disconnect. Wait for that so the same point names can be reused.
+        conn.close()
+        node.poll_query_until(
+            "SELECT count(*) = 0 FROM pg_stat_activity WHERE pid = $1", pid
+        )
+
     primary = create_pg(
         "primary", allows_streaming=True, conf={"log_min_messages": "debug1"}
     )
@@ -85,6 +98,32 @@ def test_effective_wal_level(create_pg):
     assert wal_level(primary) == ("replica", "replica"), (
         "logical decoding disabled after repack"
     )
+
+    # A backend must apply an XLogLogicalInfo update that it received while
+    # its transaction block was in the failed state once the block ends. The
+    # failed transaction keeps its XID until ROLLBACK, so the update is
+    # deferred; it must not be carried over into the next transaction.
+    with primary.connect() as aborted:
+        aborted.sql("BEGIN")
+        aborted.sql("SELECT pg_current_xact_id()")
+        with pytest.raises(LibpqError, match="division by zero"):
+            aborted.sql("SELECT 1/0")
+
+        # Enable logical decoding while the backend is idle in the failed
+        # transaction block. This waits for all backends to absorb the barrier.
+        primary.sql(
+            "SELECT pg_create_logical_replication_slot('test_aborted_slot', "
+            "'test_decoding')"
+        )
+
+        aborted.sql("ROLLBACK")
+        level = aborted.sql("SELECT current_setting('effective_wal_level')")
+        assert level == "logical", (
+            "effective_wal_level is updated after rolling back a failed transaction block"
+        )
+
+    primary.sql("SELECT pg_drop_replication_slot('test_aborted_slot')")
+    wait_logical_disabled(primary)
 
     # A persistent logical slot raises effective_wal_level to 'logical'.
     primary.sql("SELECT pg_create_logical_replication_slot('test_slot', 'pgoutput')")
@@ -336,7 +375,7 @@ def test_effective_wal_level(create_pg):
 
     # Concurrent activations must not write redundant status-change records.
     # One session stops in the middle of the activation process.
-    creating = primary.connect()
+    creating, creating_pid = connect_with_pid(primary)
     creating.sql("SELECT injection_points_set_local()")
     creating.sql(
         "SELECT injection_points_attach('logical-decoding-activation', 'wait')"
@@ -359,7 +398,7 @@ def test_effective_wal_level(create_pg):
     # enabled.
     primary.sql("SELECT injection_points_wakeup('logical-decoding-activation')")
     create_future.result()
-    creating.close()
+    close_and_wait(primary, creating, creating_pid)
 
     # Decode from slot_2, whose start point precedes where a redundant
     # status-change record would have been written; this fails in xlog_decode()
@@ -379,16 +418,60 @@ def test_effective_wal_level(create_pg):
     )
     wait_logical_disabled(primary)
 
-    # As below, wait for the disconnected session's local injection point to be
-    # detached before the same point is attached again.
-    primary.poll_query_until(
-        "SELECT count(*) = 0 FROM injection_points_list() "
-        "WHERE point_name = 'logical-decoding-activation'"
+    # Logging a standby snapshot during the activation must not trip the
+    # assertion in LogStandbySnapshot() that fails if ProcArrayLock is released
+    # too early.
+
+    # A transaction with an XID delays its XLogLogicalInfo cache update.
+    # debug_parallel_query is disabled so that pg_log_standby_snapshot() runs in
+    # the leader backend, where the local injection point is attached.
+    snapshot = primary.connect()
+    snapshot.sql_batch(
+        "SET debug_parallel_query = off",
+        "SELECT injection_points_set_local()",
+        "SELECT injection_points_attach('log-standby-snapshot', 'wait')",
+        "BEGIN",
+        "SELECT pg_current_xact_id()",
     )
+
+    # Stop the activation right before enabling logical decoding.
+    creating, creating_pid = connect_with_pid(primary)
+    creating.sql("SELECT injection_points_set_local()")
+    creating.sql(
+        "SELECT injection_points_attach('logical-decoding-activation', 'wait')"
+    )
+    create_future = creating.background_sql(
+        "SELECT pg_create_logical_replication_slot('slot_snapshot', 'test_decoding')"
+    )
+    primary.wait_for_event("client backend", "logical-decoding-activation")
+
+    # Stop logging a standby snapshot before collecting running transactions.
+    snapshot_future = snapshot.background_sql("SELECT pg_log_standby_snapshot()")
+    primary.wait_for_event("client backend", "log-standby-snapshot")
+
+    # Let the activation complete, then resume logging the snapshot.
+    offset = primary.current_log_position()
+    primary.sql("SELECT injection_points_wakeup('logical-decoding-activation')")
+    primary.wait_for_log(enable_msg, offset)
+    primary.sql("SELECT injection_points_wakeup('log-standby-snapshot')")
+    snapshot_future.result()
+
+    # The slot creation waits for the transaction to finish.
+    snapshot.sql("COMMIT")
+    snapshot.close()
+    create_future.result()
+    close_and_wait(primary, creating, creating_pid)
+    assert wal_level(primary) == ("replica", "logical"), (
+        "standby snapshot is logged during the activation of logical decoding"
+    )
+
+    # Restore the disabled state for the tests that follow.
+    primary.sql("SELECT pg_drop_replication_slot('slot_snapshot')")
+    wait_logical_disabled(primary)
 
     # Start creating a logical slot, which activates logical decoding but waits
     # at the injection point.
-    creating = primary.connect()
+    creating, creating_pid = connect_with_pid(primary)
     creating.sql("SELECT injection_points_set_local()")
     creating.sql(
         "SELECT injection_points_attach('logical-decoding-activation', 'wait')"
@@ -409,21 +492,13 @@ def test_effective_wal_level(create_pg):
         # checkpointer, so wait for it rather than checking immediately.
         wait_logical_disabled(primary)
     finally:
-        with pytest.raises(LibpqError):
+        with pytest.raises(LibpqError, match="canceling statement due to user request"):
             create_future.result()
-        creating.close()
-
-    # The canceled session's local injection point is only detached once its
-    # backend has processed the disconnect, which happens asynchronously. Wait
-    # for the detach before re-attaching the same point below.
-    primary.poll_query_until(
-        "SELECT count(*) = 0 FROM injection_points_list() "
-        "WHERE point_name = 'logical-decoding-activation'"
-    )
+        close_and_wait(primary, creating, creating_pid)
 
     # Test concurrent activation processes where one is interrupted. One
     # session again stops in the middle of the activation process.
-    creating = primary.connect()
+    creating, creating_pid = connect_with_pid(primary)
     creating.sql("SELECT injection_points_set_local()")
     creating.sql(
         "SELECT injection_points_attach('logical-decoding-activation', 'wait')"
@@ -458,7 +533,7 @@ def test_effective_wal_level(create_pg):
     finally:
         with pytest.raises(LibpqError, match="canceling statement due to user request"):
             create_future.result()
-        creating.close()
+        close_and_wait(primary, creating, creating_pid)
 
     # Races between the deactivation of logical decoding and slot creation
     # during recovery. Logical decoding can be deactivated while a logical slot
@@ -506,7 +581,7 @@ def test_effective_wal_level(create_pg):
     # Start slot synchronization, stopping it after fetching the remote slot
     # information but before creating the local slot. Note that this point waits
     # when reaching the creation of slot "sync_slot".
-    syncing = standby5.connect()
+    syncing, syncing_pid = connect_with_pid(standby5)
     syncing.sql("SELECT injection_points_set_local()")
     syncing.sql(
         "SELECT injection_points_attach('replication-slot-create-begin', 'wait', "
@@ -531,9 +606,90 @@ def test_effective_wal_level(create_pg):
         'could not synchronize replication slot "sync_slot"', offset
     )
     sync_future.result()
-    syncing.close()
+    close_and_wait(standby5, syncing, syncing_pid)
     assert standby5.sql("SELECT count(*) FROM pg_replication_slots") == 0, (
         "no synced slot is left behind on standby5"
+    )
+
+    # The same race, but with the slot re-created on the primary before the
+    # slot synchronization resumes. Logical decoding is enabled again by the
+    # time the local slot is created, so checking the logical decoding status
+    # alone cannot tell that the remote slot information predates the
+    # deactivation.
+    primary.sql(
+        "SELECT pg_create_logical_replication_slot('sync_slot', 'test_decoding', "
+        "false, false, true)"
+    )
+    primary.wait_for_catchup(standby5)
+    assert wal_level(standby5) == ("replica", "logical"), (
+        "logical decoding got activated on standby5 for the re-creation test"
+    )
+
+    syncing, syncing_pid = connect_with_pid(standby5)
+    syncing.sql("SELECT injection_points_set_local()")
+    syncing.sql(
+        "SELECT injection_points_attach('replication-slot-create-begin', 'wait', "
+        "'sync_slot')"
+    )
+    sync_future = syncing.background_sql("SELECT pg_sync_replication_slots()")
+    standby5.wait_for_event("client backend", "replication-slot-create-begin")
+
+    # Drop and re-create the slot, and wait for the standby to replay both the
+    # deactivation and the activation.
+    primary.sql("SELECT pg_drop_replication_slot('sync_slot')")
+    wait_logical_disabled(primary)
+    primary.sql(
+        "SELECT pg_create_logical_replication_slot('sync_slot', 'test_decoding', "
+        "false, false, true)"
+    )
+    restart_lsn = primary.sql(
+        "SELECT restart_lsn FROM pg_replication_slots WHERE slot_name = 'sync_slot'"
+    )
+    primary.wait_for_catchup(standby5)
+    assert wal_level(standby5) == ("replica", "logical"), (
+        "logical decoding got deactivated and activated again on standby5"
+    )
+
+    # Resume the slot synchronization. It must drop the slot created from the
+    # stale information, and re-create it from the re-created remote slot on
+    # retry.
+    offset = standby5.current_log_position()
+    standby5.sql_batch(
+        "SELECT injection_points_detach('replication-slot-create-begin')",
+        "SELECT injection_points_wakeup('replication-slot-create-begin')",
+    )
+    standby5.wait_for_log(
+        r'could not synchronize replication slot "sync_slot".*\n.*DETAIL:  '
+        r"Logical decoding was disabled after the remote slot's restart LSN",
+        offset,
+    )
+    standby5.poll_query_until(
+        "SELECT restart_lsn >= $1 FROM pg_replication_slots "
+        "WHERE slot_name = 'sync_slot'",
+        restart_lsn,
+    )
+
+    # Drop the remote slot so that the slot synchronization has nothing left to
+    # retry, keeping logical decoding enabled with another slot as the slot
+    # synchronization requires it.
+    primary.sql_batch(
+        "SELECT pg_create_logical_replication_slot('test_slot4', 'test_decoding')",
+        "SELECT pg_drop_replication_slot('sync_slot')",
+    )
+    primary.wait_for_catchup(standby5)
+    sync_future.result()
+    close_and_wait(standby5, syncing, syncing_pid)
+
+    # The slot created on retry may or may not have been persisted by the time
+    # the remote slot was dropped. One more synchronization cycle drops the
+    # local slot either way.
+    standby5.sql("SELECT pg_sync_replication_slots()")
+
+    primary.sql("SELECT pg_drop_replication_slot('test_slot4')")
+    wait_logical_disabled(primary)
+    primary.wait_for_catchup(standby5)
+    assert standby5.sql("SELECT count(*) FROM pg_replication_slots") == 0, (
+        "no synced slot is left behind on standby5 after the re-creation test"
     )
 
     # Logical slot creation on a standby must fail cleanly if logical decoding
@@ -556,7 +712,7 @@ def test_effective_wal_level(create_pg):
 
     # Start creating a logical slot, stopping it before creating the slot. Note
     # that this point waits when reaching the creation of slot "standby5_slot".
-    creating = standby5.connect()
+    creating, creating_pid = connect_with_pid(standby5)
     creating.sql("SELECT injection_points_set_local()")
     creating.sql(
         "SELECT injection_points_attach('replication-slot-create-begin', 'wait', "
@@ -583,7 +739,7 @@ def test_effective_wal_level(create_pg):
         '"logical" on the primary',
     ):
         create_future.result()
-    creating.close()
+    close_and_wait(standby5, creating, creating_pid)
     assert standby5.sql("SELECT count(*) FROM pg_replication_slots") == 0, (
         "no slot is left behind on standby5"
     )
@@ -607,3 +763,60 @@ def test_effective_wal_level(create_pg):
     assert wal_level(standby5) == ("replica", "logical"), (
         "logical decoding got activated on the promoted standby5 after retry"
     )
+    standby5.stop()
+
+    # Logical slot creation during the end-of-recovery activation must not
+    # reserve a restart_lsn preceding the status-change record.
+
+    # Disable logical decoding on the primary so that standby6 starts with
+    # logical decoding disabled, then activates it upon promotion due to its
+    # local wal_level = 'logical'.
+    primary.sql("SELECT pg_drop_replication_slot('test_slot3')")
+    wait_logical_disabled(primary)
+
+    standby6 = create_pg(
+        "standby6",
+        from_backup=backup,
+        streaming_primary=primary,
+        conf={"wal_level": "logical"},
+    )
+    primary.wait_for_catchup(standby6)
+
+    # Promote standby6 without waiting and pause the startup process right
+    # after it enables logical decoding and writes the status-change record,
+    # while RecoveryInProgress() is still true.
+    standby6.sql_batch(
+        "SELECT injection_points_attach("
+        "'startup-logical-decoding-status-change-end-of-recovery', 'wait')",
+        "SELECT pg_promote(false)",
+    )
+    standby6.wait_for_event(
+        "startup", "startup-logical-decoding-status-change-end-of-recovery"
+    )
+
+    # Start creating a logical slot and wait until ReplicationSlotReserveWal()
+    # sets restart_lsn while the server is still in recovery.
+    creating = standby6.connect()
+    create_future = creating.background_sql(
+        "SELECT pg_create_logical_replication_slot('standby6_slot', 'test_decoding')"
+    )
+    standby6.poll_query_until(
+        "SELECT restart_lsn IS NOT NULL FROM pg_replication_slots "
+        "WHERE slot_name = 'standby6_slot'"
+    )
+
+    # Complete promotion and log a standby snapshot so that the slot creation
+    # can finish finding its decoding start point.
+    standby6.sql_batch(
+        "SELECT injection_points_detach("
+        "'startup-logical-decoding-status-change-end-of-recovery')",
+        "SELECT injection_points_wakeup("
+        "'startup-logical-decoding-status-change-end-of-recovery')",
+    )
+    standby6.poll_query_until("SELECT NOT pg_is_in_recovery()")
+    standby6.sql("SELECT pg_log_standby_snapshot()")
+
+    # Raises if the slot creation fails during the end-of-recovery activation.
+    create_future.result()
+    creating.close()
+    standby6.stop()
