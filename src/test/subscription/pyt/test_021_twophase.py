@@ -269,7 +269,7 @@ def test_twophase(create_pg):
 
     subscriber.sql("DROP SUBSCRIPTION tap_sub")
 
-    # ===== ALTER SUBSCRIPTION two_phase -> false ============================
+    # ===== two_phase = true when already enabled stays 'e', not 'p' =========
     assert (
         publisher.sql(
             "SELECT two_phase FROM pg_replication_slots WHERE slot_name = 'tap_sub_copy'"
@@ -282,6 +282,15 @@ def test_twophase(create_pg):
         "SELECT count(*) = 0 FROM pg_stat_activity "
         "WHERE backend_type = 'logical replication apply worker'"
     )
+    subscriber.sql("ALTER SUBSCRIPTION tap_sub_copy SET (two_phase = true)")
+    assert (
+        subscriber.sql(
+            "SELECT subtwophasestate FROM pg_subscription WHERE subname = 'tap_sub_copy'"
+        )
+        == "e"
+    ), "two-phase subscription option remains enabled"
+
+    # ===== ALTER SUBSCRIPTION two_phase -> false ============================
     subscriber.sql("ALTER SUBSCRIPTION tap_sub_copy SET (two_phase = false)")
     subscriber.sql("ALTER SUBSCRIPTION tap_sub_copy ENABLE")
     subscriber.wait_for_subscription_sync(publisher, "appname_copy")
