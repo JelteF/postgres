@@ -129,6 +129,7 @@ class PostgresServer:
         restoring: PostgresServer | None = None,
         restoring_standby: bool = True,
         conf: dict[str, Any] | None = None,
+        auth_roles: list[str] | None = None,
     ):
         """
         Initialize a PostgreSQL server instance. Call start() to actually
@@ -181,6 +182,11 @@ class PostgresServer:
                 postgresql.conf before the first start. Use for settings that
                 must be present at startup (e.g. a recovery target), since
                 ``create_pg`` starts the server immediately.
+            auth_roles: Roles, besides the OS user, that the test connects
+                as. Only matters on Windows over TCP, where connections are
+                authenticated with SSPI, and each role needs a pg_ident.conf
+                mapping for the OS user, which pg_regress --config-auth
+                writes.
         """
 
         if hostaddr is None and port is not None:
@@ -356,7 +362,8 @@ class PostgresServer:
             and platform.system() == "Windows"
             and not use_unix_sockets
         ):
-            run(os.environ["PG_REGRESS"], "--config-auth", self.datadir)
+            roles = ["--create-role", ",".join(auth_roles)] if auth_roles else []
+            run(os.environ["PG_REGRESS"], "--config-auth", self.datadir, *roles)
 
             # Its rules are for "all" databases, which doesn't match physical
             # replication connections, so allow those separately, for the

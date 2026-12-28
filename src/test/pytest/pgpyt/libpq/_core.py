@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import contextlib
 import ctypes
+import logging
 import os
 import platform
 import sys
@@ -274,6 +275,19 @@ class _MustConsumeFuture(Future):
         return super().exception(timeout)
 
 
+# Server messages below WARNING are ignored as warnings by default, so they're
+# logged too, the way psql prints them. pytest shows a failing test's log
+# records in its report, like it shows its output.
+_logger = logging.getLogger("pgpyt.libpq")
+_LOGGED_MESSAGES = (PostgresNotice, PostgresInfo, PostgresLog, PostgresDebug)
+
+
+def _log_message(message: PostgresMessage) -> None:
+    # LOCATION is left out, like psql does by default.
+    notes = [n for n in diagnostic_notes(message) if not n.startswith("LOCATION:")]
+    _logger.info("\n".join([f"{message.severity}:  {message}", *notes]))
+
+
 class PGconn(contextlib.AbstractContextManager):
     """
     Wraps a raw _PGconn_p with a more friendly interface. This is just a
@@ -332,6 +346,8 @@ class PGconn(contextlib.AbstractContextManager):
             return
         messages, self._messages = self._messages, []
         for message in messages:
+            if isinstance(message, _LOGGED_MESSAGES):
+                _log_message(message)
             if error is None:
                 warnings.warn(message)
                 continue

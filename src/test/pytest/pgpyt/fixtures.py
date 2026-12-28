@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import contextlib
 import itertools
+import logging
 import os
 import pathlib
 import shutil
@@ -37,6 +38,22 @@ _servers_key = pytest.StashKey[list[PostgresServer]]()
 # _reserve_basedir already removed the data.
 _teardown_failed_key = pytest.StashKey[bool]()
 
+_DEFAULT_WARNING_FILTERS = [
+    # Server messages below WARNING are too common (e.g. DROP ... IF EXISTS,
+    # VACUUM VERBOSE) to fail on.
+    "ignore::pgpyt.libpq.PostgresNotice",
+    "ignore::pgpyt.libpq.PostgresInfo",
+    "ignore::pgpyt.libpq.PostgresLog",
+    "ignore::pgpyt.libpq.PostgresDebug",
+    # ENFORCE_REGRESSION_TEST_NAME_RESTRICTIONS enforces naming restrictions to
+    # protect installcheck runs from pg_regress. These tests create their own
+    # servers and data directories, so they don't need these restrictions.
+    (
+        "ignore:.*created by regression test cases should have names:"
+        "pgpyt.libpq.PostgresWarning"
+    ),
+]
+
 # How much of each server's log a failing test's report includes; see
 # pytest_runtest_makereport().
 _MAX_REPORTED_LOG_LINES = 30
@@ -52,6 +69,29 @@ def pytest_configure(config: pytest.Config) -> None:
     _asan.check_preload()
     _signals.install(config)
     config.pluginmanager.register(_CrashCheck(), "pgpyt-crash-check")
+
+    # Here rather than in pyproject.toml, so that they also apply to projects
+    # with their own pytest configuration, e.g. extensions. Added after the
+    # configured filters, so that they take precedence over a general
+    # "error"; filters given with -W still take precedence over these. A
+    # configuration that has its own filter for the same messages decides
+    # about them itself.
+    configured = {_filter_target(f) for f in config.getini("filterwarnings")}
+    for line in _DEFAULT_WARNING_FILTERS:
+        if _filter_target(line) not in configured:
+            config.addinivalue_line("filterwarnings", line)
+
+    # The server messages pgpyt.libpq logs are INFO records, which the root
+    # logger's default WARNING level would drop before pytest captures them.
+    logging.getLogger("pgpyt.libpq").setLevel(logging.INFO)
+
+
+def _filter_target(line: str) -> tuple[str, str]:
+    """The message and category fields of a warning filter, which together
+    say which warnings it's about."""
+    fields = [f.strip() for f in line.split(":")]
+    fields += [""] * (3 - len(fields))
+    return fields[1], fields[2]
 
 
 def _servers_used_by(item: pytest.Item) -> list[PostgresServer]:
