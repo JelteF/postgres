@@ -41,6 +41,7 @@
 #include "storage/lmgr.h"
 #include "utils/acl.h"
 #include "utils/builtins.h"
+#include "utils/hsearch.h"
 #include "utils/inval.h"
 #include "utils/lsyscache.h"
 #include "utils/rel.h"
@@ -529,7 +530,7 @@ InvalidatePubRelSyncCache(Oid pubid, bool puballtables)
 		schemarelids = GetAllSchemaPublicationRelations(pubid,
 														PUBLICATION_PART_ALL);
 
-		relids = list_concat_unique_oid(relids, schemarelids);
+		relids = PublicationRelidsConcatUnique(relids, schemarelids);
 
 		/* Invalidate the relsyncache */
 		foreach_oid(relid, relids)
@@ -1193,7 +1194,7 @@ AlterPublicationOptions(ParseState *pstate, AlterPublicationStmt *stmt,
 
 		schemarelids = GetAllSchemaPublicationRelations(pubform->oid,
 														PUBLICATION_PART_ALL);
-		relids = list_concat_unique_oid(relids, schemarelids);
+		relids = PublicationRelidsConcatUnique(relids, schemarelids);
 
 		InvalidatePublicationRels(relids);
 	}
@@ -1225,6 +1226,16 @@ InvalidatePublicationRels(List *relids)
 	else
 		CacheInvalidateRelcacheAll();
 }
+
+/*
+ * A relation in the new table list of ALTER PUBLICATION ... SET, to find it by
+ * OID.
+ */
+typedef struct NewPubRel
+{
+	Oid			relid;			/* hash key */
+	PublicationRelInfo *pubrel;
+} NewPubRel;
 
 /*
  * Add or remove table to/from publication.
@@ -1266,6 +1277,7 @@ AlterPublicationTables(AlterPublicationStmt *stmt, HeapTuple tup,
 		List	   *oldrelids = NIL;
 		List	   *delrels = NIL;
 		ListCell   *oldlc;
+		HTAB	   *newrels;
 
 		if (stmt->for_all_tables || stmt->for_all_sequences)
 		{
@@ -1295,6 +1307,18 @@ AlterPublicationTables(AlterPublicationStmt *stmt, HeapTuple tup,
 									   pubform->pubviaroot);
 		}
 
+		/* OpenTableList() made sure that each relation is in rels only once */
+		newrels = hash_make(NewPubRel, relid, "new publication tables",
+							list_length(rels) + 1);
+		foreach_ptr(PublicationRelInfo, newpubrel, rels)
+		{
+			Oid			newrelid = RelationGetRelid(newpubrel->relation);
+			NewPubRel  *newrel;
+
+			newrel = hash_search(newrels, &newrelid, HASH_ENTER, NULL);
+			newrel->pubrel = newpubrel;
+		}
+
 		/*
 		 * To recreate the relation list for the publication, look for
 		 * existing relations that do not need to be dropped.
@@ -1302,7 +1326,7 @@ AlterPublicationTables(AlterPublicationStmt *stmt, HeapTuple tup,
 		foreach(oldlc, oldrelids)
 		{
 			Oid			oldrelid = lfirst_oid(oldlc);
-			ListCell   *newlc;
+			NewPubRel  *newrel;
 			PublicationRelInfo *oldrel;
 			bool		found = false;
 			HeapTuple	rftuple;
@@ -1342,14 +1366,17 @@ AlterPublicationTables(AlterPublicationStmt *stmt, HeapTuple tup,
 				ReleaseSysCache(rftuple);
 			}
 
-			foreach(newlc, rels)
+			/*
+			 * Check if the existing relation is also in the new set of
+			 * relations. Additionally, if the relation has an associated
+			 * WHERE clause, check the WHERE expressions also match. Same for
+			 * the column list. Drop the rest.
+			 */
+			newrel = hash_search(newrels, &oldrelid, HASH_FIND, NULL);
+			if (newrel != NULL)
 			{
-				PublicationRelInfo *newpubrel;
-				Oid			newrelid;
-				Bitmapset  *newcolumns = NULL;
-
-				newpubrel = (PublicationRelInfo *) lfirst(newlc);
-				newrelid = RelationGetRelid(newpubrel->relation);
+				PublicationRelInfo *newpubrel = newrel->pubrel;
+				Bitmapset  *newcolumns;
 
 				/*
 				 * Validate the column list.  If the column list or WHERE
@@ -1360,22 +1387,8 @@ AlterPublicationTables(AlterPublicationStmt *stmt, HeapTuple tup,
 				newcolumns = pub_collist_validate(newpubrel->relation,
 												  newpubrel->columns);
 
-				/*
-				 * Check if any of the new set of relations matches with the
-				 * existing relations in the publication. Additionally, if the
-				 * relation has an associated WHERE clause, check the WHERE
-				 * expressions also match. Same for the column list. Drop the
-				 * rest.
-				 */
-				if (newrelid == oldrelid)
-				{
-					if (equal(oldrelwhereclause, newpubrel->whereClause) &&
-						bms_equal(oldcolumns, newcolumns))
-					{
-						found = true;
-						break;
-					}
-				}
+				found = equal(oldrelwhereclause, newpubrel->whereClause) &&
+					bms_equal(oldcolumns, newcolumns);
 			}
 
 			/*
@@ -1835,6 +1848,16 @@ RemovePublicationSchemaById(Oid psoid)
 }
 
 /*
+ * A relation that OpenTableList() has already opened, to detect duplicates.
+ */
+typedef struct OpenedTable
+{
+	Oid			relid;
+	bool		has_rf;			/* opened with a row filter? */
+	bool		has_collist;	/* opened with a column list? */
+} OpenedTable;
+
+/*
  * Open relations specified by a PublicationTable list.
  * The returned tables are locked in ShareUpdateExclusiveLock mode in order to
  * add them to a publication.
@@ -1842,11 +1865,12 @@ RemovePublicationSchemaById(Oid psoid)
 static List *
 OpenTableList(List *tables)
 {
-	List	   *relids = NIL;
 	List	   *rels = NIL;
 	ListCell   *lc;
-	List	   *relids_with_rf = NIL;
-	List	   *relids_with_collist = NIL;
+	HTAB	   *opened;
+
+	opened = hash_make(OpenedTable, relid, "publication tables",
+					   list_length(tables) + 1);
 
 	/*
 	 * Open, share-lock, and check all the explicitly-specified relations
@@ -1858,6 +1882,8 @@ OpenTableList(List *tables)
 		Relation	rel;
 		Oid			myrelid;
 		PublicationRelInfo *pub_rel;
+		OpenedTable *entry;
+		bool		found;
 
 		/* Allow query cancel in case this takes a long time */
 		CHECK_FOR_INTERRUPTS();
@@ -1865,24 +1891,19 @@ OpenTableList(List *tables)
 		rel = table_openrv(t->relation, ShareUpdateExclusiveLock);
 		myrelid = RelationGetRelid(rel);
 
-		/*
-		 * Filter out duplicates if user specifies "foo, foo".
-		 *
-		 * Note that this algorithm is known to not be very efficient (O(N^2))
-		 * but given that it only works on list of tables given to us by user
-		 * it's deemed acceptable.
-		 */
-		if (list_member_oid(relids, myrelid))
+		/* Filter out duplicates if user specifies "foo, foo". */
+		entry = hash_search(opened, &myrelid, HASH_ENTER, &found);
+		if (found)
 		{
 			/* Disallow duplicate tables if there are any with row filters. */
-			if (t->whereClause || list_member_oid(relids_with_rf, myrelid))
+			if (t->whereClause || entry->has_rf)
 				ereport(ERROR,
 						(errcode(ERRCODE_DUPLICATE_OBJECT),
 						 errmsg("conflicting or redundant WHERE clauses for table \"%s\"",
 								RelationGetRelationName(rel))));
 
 			/* Disallow duplicate tables if there are any with column lists. */
-			if (t->columns || list_member_oid(relids_with_collist, myrelid))
+			if (t->columns || entry->has_collist)
 				ereport(ERROR,
 						(errcode(ERRCODE_DUPLICATE_OBJECT),
 						 errmsg("conflicting or redundant column lists for table \"%s\"",
@@ -1898,13 +1919,8 @@ OpenTableList(List *tables)
 		pub_rel->columns = t->columns;
 		pub_rel->except = t->except;
 		rels = lappend(rels, pub_rel);
-		relids = lappend_oid(relids, myrelid);
-
-		if (t->whereClause)
-			relids_with_rf = lappend_oid(relids_with_rf, myrelid);
-
-		if (t->columns)
-			relids_with_collist = lappend_oid(relids_with_collist, myrelid);
+		entry->has_rf = t->whereClause != NULL;
+		entry->has_collist = t->columns != NIL;
 
 		/*
 		 * Add children of this rel, if requested, so that they too are added
@@ -1932,7 +1948,8 @@ OpenTableList(List *tables)
 				 * Skip duplicates if user specified both parent and child
 				 * tables.
 				 */
-				if (list_member_oid(relids, childrelid))
+				entry = hash_search(opened, &childrelid, HASH_ENTER, &found);
+				if (found)
 				{
 					/*
 					 * We don't allow to specify row filter for both parent
@@ -1940,7 +1957,7 @@ OpenTableList(List *tables)
 					 * clear which one should be given preference.
 					 */
 					if (childrelid != myrelid &&
-						(t->whereClause || list_member_oid(relids_with_rf, childrelid)))
+						(t->whereClause || entry->has_rf))
 						ereport(ERROR,
 								(errcode(ERRCODE_DUPLICATE_OBJECT),
 								 errmsg("conflicting or redundant WHERE clauses for table \"%s\"",
@@ -1952,7 +1969,7 @@ OpenTableList(List *tables)
 					 * clear which one should be given preference.
 					 */
 					if (childrelid != myrelid &&
-						(t->columns || list_member_oid(relids_with_collist, childrelid)))
+						(t->columns || entry->has_collist))
 						ereport(ERROR,
 								(errcode(ERRCODE_DUPLICATE_OBJECT),
 								 errmsg("conflicting or redundant column lists for table \"%s\"",
@@ -1972,13 +1989,8 @@ OpenTableList(List *tables)
 				pub_rel->columns = t->columns;
 				pub_rel->except = t->except;
 				rels = lappend(rels, pub_rel);
-				relids = lappend_oid(relids, childrelid);
-
-				if (t->whereClause)
-					relids_with_rf = lappend_oid(relids_with_rf, childrelid);
-
-				if (t->columns)
-					relids_with_collist = lappend_oid(relids_with_collist, childrelid);
+				entry->has_rf = t->whereClause != NULL;
+				entry->has_collist = t->columns != NIL;
 			}
 		}
 	}
