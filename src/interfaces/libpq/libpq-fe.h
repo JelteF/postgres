@@ -69,6 +69,10 @@ extern "C"
 /* Indicates presence of the PQAUTHDATA_OAUTH_BEARER_TOKEN_V2 authdata hook */
 #define LIBPQ_HAS_OAUTH_BEARER_TOKEN_V2 1
 
+/* Features added in PostgreSQL v20: */
+/* Indicates presence of PQreportParameters and report_parameters */
+#define LIBPQ_HAS_REPORT_PARAMETERS 1
+
 /*
  * Option flags for PQcopyResult
  */
@@ -634,6 +638,9 @@ extern PGresult *PQclosePrepared(PGconn *conn, const char *stmt);
 extern PGresult *PQclosePortal(PGconn *conn, const char *portal);
 extern int	PQsendClosePrepared(PGconn *conn, const char *stmt);
 extern int	PQsendClosePortal(PGconn *conn, const char *portal);
+
+/* Protocol extensions */
+extern const char *PQreportParameters(const PGconn *conn);
 
 /* Delete a PGresult */
 extern void PQclear(PGresult *res);

@@ -335,8 +335,21 @@
 
      <tbody>
       <row>
-       <entry namest="last" align="center" valign="middle">
-        <emphasis>(No supported protocol extensions are currently defined.)</emphasis>
+       <entry><literal>_pq_.report_parameters</literal></entry>
+       <entry>A comma-separated list of run-time parameter names</entry>
+       <entry>PostgreSQL 20 and later</entry>
+       <entry>
+        The server sends ParameterStatus messages for the parameters in this
+        list, in addition to the ones it always reports. It reports their
+        initial values before the first ReadyForQuery, like it does for the
+        ones it always reports. Names are case-insensitive, and can be
+        double-quoted. Names of parameters that only superusers can see are
+        ignored, and so are names of parameters that don't exist on the
+        server, unless they are valid names for a custom parameter (i.e. they
+        contain a dot). Such custom parameters are reported once they are set,
+        or once the module that defines them is loaded. The default is an
+        empty list. If the list cannot be parsed, the server refuses the
+        connection.
        </entry>
       </row>
      </tbody>
@@ -1524,8 +1537,11 @@ SELCT 1/0;<!-- this typo is intentional -->
    </para>
 
    <para>
-    At present there is a hard-wired set of parameters for which
-    ParameterStatus will be generated.  They are:
+    There is a hard-wired set of parameters for which ParameterStatus will
+    always be generated. A client can ask for additional parameters to be
+    reported using the <literal>_pq_.report_parameters</literal>
+    <link linkend="protocol-extensions">protocol extension</link>.
+    The hard-wired parameters are:
     <simplelist type="vert" columns="2">
      <member><varname>application_name</varname></member>
      <member><varname>client_encoding</varname></member>

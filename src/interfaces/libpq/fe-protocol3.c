@@ -43,7 +43,8 @@
 	 (id) == PqMsg_NoticeResponse || \
 	 (id) == PqMsg_NotificationResponse || \
 	 (id) == PqMsg_RowDescription || \
-	 (id) == PqMsg_ParameterDescription)
+	 (id) == PqMsg_ParameterDescription || \
+	 (id) == PqMsg_ParameterStatus)
 
 
 static void handleFatalError(PGconn *conn);
@@ -1512,8 +1513,8 @@ pqGetNegotiateProtocolVersion3(PGconn *conn)
 	conn->pversion = their_version;
 
 	/*
-	 * We don't currently request any protocol extensions, so we don't expect
-	 * the server to reply with any either.
+	 * Process the list of unsupported protocol extensions. Extensions that
+	 * were not requested by us are an error.
 	 */
 	for (int i = 0; i < num; i++)
 	{
@@ -1526,6 +1527,19 @@ pqGetNegotiateProtocolVersion3(PGconn *conn)
 			libpq_append_conn_error(conn, "received invalid protocol negotiation message: server reported unsupported parameter name without a \"%s\" prefix (\"%s\")", "_pq_.", conn->workBuffer.data);
 			goto failure;
 		}
+
+		if (conn->server_report_parameters != NULL &&
+			strcmp(conn->workBuffer.data, "_pq_.report_parameters") == 0)
+		{
+			/*
+			 * The server doesn't support report_parameters. That's fine, it
+			 * will only report the parameters it always reports.
+			 */
+			free(conn->server_report_parameters);
+			conn->server_report_parameters = NULL;
+			continue;
+		}
+
 		libpq_append_conn_error(conn, "received invalid protocol negotiation message: server reported an unsupported parameter that was not requested (\"%s\")",
 								conn->workBuffer.data);
 		goto failure;
@@ -2441,6 +2455,22 @@ pqBuildStartupPacket3(PGconn *conn, int *packetlen,
 	len = build_startup_packet(conn, startpacket, options);
 	Assert(*packetlen == len);
 
+	/*
+	 * Assume the server supports the protocol extensions we request, until it
+	 * tells us otherwise in a NegotiateProtocolVersion message.
+	 */
+	free(conn->server_report_parameters);
+	conn->server_report_parameters = NULL;
+	if (conn->pversion >= PG_PROTOCOL(3, 2) && conn->report_parameters)
+	{
+		conn->server_report_parameters = strdup(conn->report_parameters);
+		if (!conn->server_report_parameters)
+		{
+			free(startpacket);
+			return NULL;
+		}
+	}
+
 	return startpacket;
 }
 
@@ -2512,6 +2542,14 @@ build_startup_packet(const PGconn *conn, char *packet,
 				ADD_STARTUP_OPTION(next_eo->pgName, val);
 		}
 	}
+
+	/*
+	 * Request protocol extensions. Only do this for protocol version 3.2 and
+	 * later, to avoid confusing old servers and proxies that don't understand
+	 * _pq_.* options.
+	 */
+	if (conn->pversion >= PG_PROTOCOL(3, 2) && conn->report_parameters)
+		ADD_STARTUP_OPTION("_pq_.report_parameters", conn->report_parameters);
 
 	/* Add trailing terminator */
 	if (packet)

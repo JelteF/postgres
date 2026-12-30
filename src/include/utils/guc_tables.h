@@ -299,6 +299,8 @@ struct config_generic
  */
 #define GUC_PENDING_RESTART 0x0002	/* changed value cannot be applied yet */
 #define GUC_NEEDS_REPORT	0x0004	/* new value must be reported to client */
+#define GUC_REPORT_REQUESTED 0x0008 /* client asked for reports using the
+									 * report_parameters protocol extension */
 
 
 /* constant tables corresponding to enums above and in guc.h */
