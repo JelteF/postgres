@@ -377,15 +377,41 @@ socket_close(int code, Datum arg)
 		secure_close(MyProcPort);
 
 		/*
-		 * Formerly we did an explicit close() here, but it seems better to
-		 * leave the socket open until the process dies.  This allows clients
-		 * to perform a "synchronous close" if they care --- wait till the
-		 * transport layer reports connection closure, and you can be sure the
-		 * backend has exited.
+		 * On most platforms, we leave the socket open until the process dies.
+		 * This allows clients to perform a "synchronous close" if they care
+		 * --- wait till the transport layer reports connection closure, and
+		 * you can be sure the backend has exited.  Saves a kernel call, too.
 		 *
-		 * We do set sock to PGINVALID_SOCKET to prevent any further I/O,
-		 * though.
+		 * However, that does not work on Windows: if the kernel closes a
+		 * socket that is still open at process exit, it does an "abortive
+		 * shutdown", sending an RST instead of a FIN.  Any data not yet sent
+		 * is discarded, and when the RST reaches the client, Winsock also
+		 * discards whatever the client has not read yet.  Either way, the
+		 * client is likely to lose the error message explaining why we're
+		 * exiting, and reports that the server closed the connection
+		 * unexpectedly instead.  Calling closesocket() explicitly gives a
+		 * graceful shutdown.  The shutdown() call was added because, with
+		 * OpenSSL, closesocket() alone was observed to still lose messages
+		 * occasionally; why exactly was never determined.
+		 *
+		 * Even with a graceful shutdown, if the client sends anything after
+		 * we're gone, such as its next query, our side answers with an RST,
+		 * and the client can still lose the data we sent.  The client can
+		 * reduce that risk by reading any pending input before sending, but
+		 * it can't rule it out: our data might not have arrived yet when it
+		 * sends.
+		 *
+		 * This code runs late enough during process shutdown that we should
+		 * have finished all externally-visible shutdown activities, so that
+		 * in principle it's good enough to act as a synchronous close on
+		 * Windows too.  But it's a lot more fragile than the other way.
 		 */
+#ifdef WIN32
+		shutdown(MyProcPort->sock, SD_SEND);
+		closesocket(MyProcPort->sock);
+#endif
+
+		/* In any case, set sock to PGINVALID_SOCKET to prevent further I/O */
 		MyProcPort->sock = PGINVALID_SOCKET;
 	}
 }
