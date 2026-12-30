@@ -313,7 +313,9 @@
     prefix. Servers reject any unknown or unsupported extensions by sending a
     NegotiateProtocolVersion message containing the list of rejected parameter
     names, at which point the client may choose whether to continue with the
-    connection. <xref linkend="protocol-extensions-table"/> and
+    connection. A client can change the value of a supported extension after
+    connection start-up, see <xref linkend="protocol-flow-change-protocol-extension"/>.
+    <xref linkend="protocol-extensions-table"/> and
     <xref linkend="reserved-protocol-extensions-table"/> document the supported
     and reserved protocol extension parameters, respectively.
    </para>
@@ -335,8 +337,27 @@
 
      <tbody>
       <row>
-       <entry namest="last" align="center" valign="middle">
-        <emphasis>(No supported protocol extensions are currently defined.)</emphasis>
+       <entry><literal>_pq_.report_parameters</literal></entry>
+       <entry>A comma-separated list of run-time parameter names</entry>
+       <entry>PostgreSQL 20 and later</entry>
+       <entry>
+        The server sends ParameterStatus messages for the parameters in this
+        list, in addition to the ones it always reports. When a parameter is
+        added to the list, the server reports its current value before the
+        next ReadyForQuery. Names are case-insensitive, and can be
+        double-quoted. Names of parameters that only superusers can see are
+        left out of the list, and so are names of parameters that don't exist
+        on the server, unless they are valid names for a custom parameter
+        (i.e. they contain a dot). Such custom parameters are reported once
+        they are set, or once the module that defines them is loaded. In the
+        normalized list that the server returns from a
+        ChangeProtocolExtension message, names are not quoted, and existing
+        parameters use their canonical spelling. When a parameter is removed
+        from the list, the server stops reporting it, so the last value that
+        the client received for it can become outdated. The default is an
+        empty list. If the list cannot be parsed in the StartupMessage, the
+        server refuses the connection. This extension can be changed using
+        ChangeProtocolExtension.
        </entry>
       </row>
      </tbody>
@@ -1524,8 +1545,11 @@ SELCT 1/0;<!-- this typo is intentional -->
    </para>
 
    <para>
-    At present there is a hard-wired set of parameters for which
-    ParameterStatus will be generated.  They are:
+    There is a hard-wired set of parameters for which ParameterStatus will
+    always be generated. A client can ask for additional parameters to be
+    reported using the <literal>_pq_.report_parameters</literal>
+    <link linkend="protocol-extensions">protocol extension</link>.
+    The hard-wired parameters are:
     <simplelist type="vert" columns="2">
      <member><varname>application_name</varname></member>
      <member><varname>client_encoding</varname></member>
@@ -1576,6 +1600,50 @@ SELCT 1/0;<!-- this typo is intentional -->
      point in the protocol.
     </para>
    </note>
+  </sect2>
+
+  <sect2 id="protocol-flow-change-protocol-extension">
+   <title>Changing Protocol Extensions</title>
+
+   <para>
+    A client can change the value of a protocol extension after the connection
+    has started by sending a ChangeProtocolExtension message. A client must
+    only do this for extensions that it requested in the StartupMessage and
+    that the server did not reject in a NegotiateProtocolVersion message,
+    because servers that do not support any protocol extensions do not
+    understand the ChangeProtocolExtension message either.
+   </para>
+
+   <para>
+    The server responds with a ChangeProtocolExtensionComplete message. Like
+    the messages of the extended query protocol, a ChangeProtocolExtension
+    message is not followed by ReadyForQuery. So, when it's not sent as part
+    of a pipeline, the client should send a Sync message after it. The
+    ChangeProtocolExtensionComplete message contains the value of the extension that is now in effect, and whether the
+    change was accepted. If the new value was rejected, the previous value
+    stays in effect. In that case the server might send a NoticeResponse
+    before the ChangeProtocolExtensionComplete message to explain the reason.
+    The server might also normalize an accepted value, so the value in
+    the response can differ from the one sent by the client.
+   </para>
+
+   <para>
+    Unlike changing a run-time parameter with <command>SET</command>, changing
+    a protocol extension is not transactional: the new value takes effect
+    immediately, and stays in effect when the current transaction is rolled
+    back. Rejecting a new value also does not affect the current transaction,
+    which allows changing protocol extensions while in a failed transaction
+    block.
+   </para>
+
+   <para>
+    A ChangeProtocolExtension message can be sent in the middle of a
+    <link linkend="protocol-flow-pipelining">pipeline</link>. A rejected change
+    does not make the server discard the rest of the pipeline. But while the
+    server is discarding messages after an error in extended-query mode, a
+    ChangeProtocolExtension message is discarded too, like any other message up
+    to the next Sync.
+   </para>
   </sect2>
 
   <sect2 id="protocol-flow-canceling-requests">
@@ -4497,6 +4565,105 @@ psql "dbname=postgres replication=database" -c "IDENTIFY_SYSTEM;"
      <para>
       Before protocol version 3.2, the secret key was always 4 bytes long.
      </para>
+    </listitem>
+   </varlistentry>
+
+   <varlistentry id="protocol-message-formats-ChangeProtocolExtension">
+    <term>ChangeProtocolExtension (F)</term>
+    <listitem>
+     <variablelist>
+      <varlistentry>
+       <term>Byte1('O')</term>
+       <listitem>
+        <para>
+         Identifies the message as a request to change a protocol extension.
+        </para>
+       </listitem>
+      </varlistentry>
+
+      <varlistentry>
+       <term>Int32</term>
+       <listitem>
+        <para>
+         Length of message contents in bytes, including self.
+        </para>
+       </listitem>
+      </varlistentry>
+
+      <varlistentry>
+       <term>String</term>
+       <listitem>
+        <para>
+         The name of the protocol extension, without the
+         <literal>_pq_.</literal> prefix.
+        </para>
+       </listitem>
+      </varlistentry>
+
+      <varlistentry>
+       <term>String</term>
+       <listitem>
+        <para>
+         The new value of the protocol extension.
+        </para>
+       </listitem>
+      </varlistentry>
+     </variablelist>
+    </listitem>
+   </varlistentry>
+
+   <varlistentry id="protocol-message-formats-ChangeProtocolExtensionComplete">
+    <term>ChangeProtocolExtensionComplete (B)</term>
+    <listitem>
+     <variablelist>
+      <varlistentry>
+       <term>Byte1('O')</term>
+       <listitem>
+        <para>
+         Identifies the message as a response to a ChangeProtocolExtension
+         message.
+        </para>
+       </listitem>
+      </varlistentry>
+
+      <varlistentry>
+       <term>Int32</term>
+       <listitem>
+        <para>
+         Length of message contents in bytes, including self.
+        </para>
+       </listitem>
+      </varlistentry>
+
+      <varlistentry>
+       <term>String</term>
+       <listitem>
+        <para>
+         The name of the protocol extension, without the
+         <literal>_pq_.</literal> prefix.
+        </para>
+       </listitem>
+      </varlistentry>
+
+      <varlistentry>
+       <term>String</term>
+       <listitem>
+        <para>
+         The value of the protocol extension that is now in effect.
+        </para>
+       </listitem>
+      </varlistentry>
+
+      <varlistentry>
+       <term>Byte1</term>
+       <listitem>
+        <para>
+         <literal>S</literal> if the new value was accepted, or
+         <literal>E</literal> if it was rejected.
+        </para>
+       </listitem>
+      </varlistentry>
+     </variablelist>
     </listitem>
    </varlistentry>
 

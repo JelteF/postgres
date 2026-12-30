@@ -835,11 +835,19 @@ retry:
 			{
 				/*
 				 * Any option beginning with _pq_. is reserved for use as a
-				 * protocol-level option, but at present no such options are
-				 * defined.
+				 * protocol-level option.
 				 */
-				unrecognized_protocol_options =
-					lappend(unrecognized_protocol_options, pstrdup(nameptr));
+				if (strcmp(nameptr, "_pq_.report_parameters") == 0)
+				{
+					/*
+					 * This can only be applied once GUCs are set up, so it's
+					 * validated in process_startup_options.
+					 */
+					port->report_parameters = pstrdup(valptr);
+				}
+				else
+					unrecognized_protocol_options =
+						lappend(unrecognized_protocol_options, pstrdup(nameptr));
 			}
 			else
 			{

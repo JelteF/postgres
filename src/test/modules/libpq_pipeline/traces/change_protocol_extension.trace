@@ -1,0 +1,43 @@
+F	22	ChangeProtocolExtension	 "nonexistent" "value"
+F	4	Sync
+B	NN	NoticeResponse	 S "WARNING" V "WARNING" C "42704" M "unrecognized protocol extension "nonexistent"" F "SSSS" L "SSSS" R "SSSS" \x00
+B	18	ChangeProtocolExtensionComplete	 "nonexistent" "" E
+B	5	ReadyForQuery	 I
+F	10	Query	 "BEGIN"
+B	10	CommandComplete	 "BEGIN"
+B	5	ReadyForQuery	 T
+F	15	Query	 "SELECT 1/0"
+B	NN	ErrorResponse	 S "ERROR" V "ERROR" C "22012" M "division by zero" F "SSSS" L "SSSS" R "SSSS" \x00
+B	5	ReadyForQuery	 E
+F	22	ChangeProtocolExtension	 "nonexistent" "value"
+F	4	Sync
+B	NN	NoticeResponse	 S "WARNING" V "WARNING" C "42704" M "unrecognized protocol extension "nonexistent"" F "SSSS" L "SSSS" R "SSSS" \x00
+B	18	ChangeProtocolExtensionComplete	 "nonexistent" "" E
+B	5	ReadyForQuery	 E
+F	13	Query	 "ROLLBACK"
+B	13	CommandComplete	 "ROLLBACK"
+B	5	ReadyForQuery	 I
+F	16	Parse	 "" "SELECT 1" 0
+F	14	Bind	 "" "" 0 0 1 0
+F	6	Describe	 P ""
+F	9	Execute	 "" 0
+F	22	ChangeProtocolExtension	 "nonexistent" "value"
+F	16	Parse	 "" "SELECT 2" 0
+F	14	Bind	 "" "" 0 0 1 0
+F	6	Describe	 P ""
+F	9	Execute	 "" 0
+F	4	Sync
+B	4	ParseComplete
+B	4	BindComplete
+B	33	RowDescription	 1 "?column?" NNNN 0 NNNN 4 -1 0
+B	11	DataRow	 1 1 '1'
+B	13	CommandComplete	 "SELECT 1"
+B	NN	NoticeResponse	 S "WARNING" V "WARNING" C "42704" M "unrecognized protocol extension "nonexistent"" F "SSSS" L "SSSS" R "SSSS" \x00
+B	18	ChangeProtocolExtensionComplete	 "nonexistent" "" E
+B	4	ParseComplete
+B	4	BindComplete
+B	33	RowDescription	 1 "?column?" NNNN 0 NNNN 4 -1 0
+B	11	DataRow	 1 1 '2'
+B	13	CommandComplete	 "SELECT 1"
+B	5	ReadyForQuery	 I
+F	4	Terminate

@@ -2234,6 +2234,33 @@ postgresql://%2Fvar%2Flib%2Fpostgresql/dbname
       </listitem>
      </varlistentry>
 
+     <varlistentry id="libpq-connect-report-parameters" xreflabel="report_parameters">
+      <term><literal>report_parameters</literal></term>
+      <listitem>
+       <para>
+        Specifies a comma-separated list of run-time parameters that the
+        server should report to the client, in addition to the ones it always
+        reports. Their values can be retrieved using
+        <xref linkend="libpq-PQparameterStatus"/>. This sets the
+        <literal>_pq_.report_parameters</literal>
+        <link linkend="protocol-extensions">protocol extension</link>, which
+        requires protocol version <literal>3.2</literal> and a server that
+        supports it. Setting this makes libpq default to the latest protocol
+        version, unless <xref linkend="libpq-connect-max-protocol-version"/>
+        is set.
+       </para>
+
+       <para>
+        When connecting with protocol version <literal>3.2</literal>, libpq
+        always requests this protocol extension, with an empty list if this
+        option is not set. That way it can be changed later on using
+        <xref linkend="libpq-PQchangeProtocolExtension"/>. Setting this
+        option while <xref linkend="libpq-connect-max-protocol-version"/> is
+        lower than <literal>3.2</literal> is an error.
+       </para>
+      </listitem>
+     </varlistentry>
+
      <varlistentry id="libpq-connect-krbsrvname" xreflabel="krbsrvname">
       <term><literal>krbsrvname</literal></term>
       <listitem>
@@ -5907,8 +5934,10 @@ int PQflush(PGconn *conn);
      The functions <xref linkend="libpq-PQsendPrepare"/>,
      <xref linkend="libpq-PQsendDescribePrepared"/>,
      <xref linkend="libpq-PQsendDescribePortal"/>,
-     <xref linkend="libpq-PQsendClosePrepared"/>, and
-     <xref linkend="libpq-PQsendClosePortal"/> also work in pipeline mode.
+     <xref linkend="libpq-PQsendClosePrepared"/>,
+     <xref linkend="libpq-PQsendClosePortal"/>, and
+     <xref linkend="libpq-PQsendChangeProtocolExtension"/> also work in
+     pipeline mode.
      Result processing is described below.
     </para>
 
@@ -7106,6 +7135,116 @@ typedef struct pgNotify
    see if any notifications came in during the processing of the command.
   </para>
 
+ </sect1>
+
+ <sect1 id="libpq-protocol-extensions">
+  <title>Changing Protocol Extensions</title>
+
+  <para>
+   <link linkend="protocol-extensions">Protocol extensions</link> change the
+   behavior of the protocol for a single connection. The value of a protocol
+   extension can be changed after the connection has been established. Unlike
+   run-time parameters that are changed using <command>SET</command>, changes
+   to protocol extensions are not transactional, and they can also be made
+   while in a failed transaction block.
+  </para>
+
+  <variablelist>
+   <varlistentry id="libpq-PQreportParameters">
+    <term><function>PQreportParameters</function><indexterm><primary>PQreportParameters</primary></indexterm></term>
+
+    <listitem>
+     <para>
+      Returns the value of the <literal>_pq_.report_parameters</literal>
+      protocol extension that is in effect on the server.
+<synopsis>
+const char *PQreportParameters(const PGconn *conn);
+</synopsis>
+     </para>
+
+     <para>
+      Returns <symbol>NULL</symbol> if the server does not support it, or if
+      it was not requested because the connection uses protocol version
+      <literal>3.0</literal>. Right after connecting, this returns the value
+      that was requested, because the server doesn't send back a normalized
+      list at connection start. After a change using
+      <xref linkend="libpq-PQchangeProtocolExtension"/> it returns the
+      normalized list that the server sent back, which leaves out parameters
+      that the server won't report. So to find out which parameters the server
+      reports, change the list after connecting. The result is valid until the
+      value is changed, or the connection is closed.
+     </para>
+
+     <para>
+      The list of reported parameters can be changed using
+      <literal>PQchangeProtocolExtension(conn, "report_parameters", list)</literal>.
+      That fails without contacting the server if this function returns
+      <symbol>NULL</symbol>.
+     </para>
+    </listitem>
+   </varlistentry>
+
+   <varlistentry id="libpq-PQchangeProtocolExtension">
+    <term><function>PQchangeProtocolExtension</function><indexterm><primary>PQchangeProtocolExtension</primary></indexterm></term>
+
+    <listitem>
+     <para>
+      Changes the value of a protocol extension on the server, and waits for
+      the result.
+<synopsis>
+PGresult *PQchangeProtocolExtension(PGconn *conn, const char *name, const char *value);
+</synopsis>
+     </para>
+
+     <para>
+      <parameter>name</parameter> is the name of the protocol extension,
+      without the <literal>_pq_.</literal> prefix. The result has status
+      <literal>PGRES_COMMAND_OK</literal> if the server accepted the new
+      value. If the server rejected it, the result has status
+      <literal>PGRES_FATAL_ERROR</literal> and the previous value stays in
+      effect. The reason for the rejection is not part of that result,
+      because the server sends it as a warning, which is passed to the
+      <link linkend="libpq-notice-processing">notice processor</link>.
+      This function cannot be used in pipeline mode.
+     </para>
+
+     <para>
+      This must only be used for protocol extensions that the server
+      supports, because servers that don't support any protocol extensions
+      don't understand the request either.
+     </para>
+    </listitem>
+   </varlistentry>
+
+   <varlistentry id="libpq-PQsendChangeProtocolExtension">
+    <term><function>PQsendChangeProtocolExtension</function><indexterm><primary>PQsendChangeProtocolExtension</primary></indexterm></term>
+
+    <listitem>
+     <para>
+      Submits a request to change the value of a protocol extension on the
+      server, without waiting for the result.
+<synopsis>
+int PQsendChangeProtocolExtension(PGconn *conn, const char *name, const char *value);
+</synopsis>
+     </para>
+
+     <para>
+      This is an asynchronous version of
+      <xref linkend="libpq-PQchangeProtocolExtension"/>: it returns 1 if it
+      was able to dispatch the request, and 0 if not. After a successful
+      call, call <xref linkend="libpq-PQgetResult"/> to obtain the result.
+     </para>
+
+     <para>
+      Unlike <xref linkend="libpq-PQchangeProtocolExtension"/>, this function
+      can be used in <link linkend="libpq-pipeline-mode">pipeline mode</link>.
+      A rejected change does not abort the pipeline: it only results in a
+      <literal>PGRES_FATAL_ERROR</literal> result for this request, and the
+      server continues processing the rest of the pipeline.
+     </para>
+    </listitem>
+   </varlistentry>
+  </variablelist>
  </sect1>
 
  <sect1 id="libpq-copy">
