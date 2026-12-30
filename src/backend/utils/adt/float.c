@@ -22,6 +22,7 @@
 #include "catalog/pg_type.h"
 #include "common/int.h"
 #include "common/shortest_dec.h"
+#include "common/uscale.h"
 #include "libpq/pqformat.h"
 #include "utils/array.h"
 #include "utils/float.h"
@@ -249,7 +250,8 @@ float4in_internal(const char *num, char **endptr_p,
 						type_name, orig_string)));
 
 	errno = 0;
-	val = strtof(num, unconstify(char **, &endptr));
+	if (!uscale_strtof(num, &endptr, &val))
+		val = strtof(num, unconstify(char **, &endptr));
 
 	/* did we not see anything that looks like a double? */
 	if (endptr == num || errno != 0)
@@ -452,7 +454,8 @@ float8in_internal(const char *num, char **endptr_p,
 						type_name, orig_string)));
 
 	errno = 0;
-	val = strtod(num, unconstify(char **, &endptr));
+	if (!uscale_strtod(num, &endptr, &val))
+		val = strtod(num, unconstify(char **, &endptr));
 
 	/* did we not see anything that looks like a double? */
 	if (endptr == num || errno != 0)
